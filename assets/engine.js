@@ -492,21 +492,68 @@ function zoneStats() {
 // live: zones from every map on the site (any status) except the ones that drift with price during the day
 const DRIFT = /^(Today |Session VWAP|VWAP [+−-])/;
 function zonesNow(R) {
-  const F = S.m15, G = S.h1, now = R.T, a = R.a; if (!F || !F.bars.length) return [];
+  const M = S.m1, G = S.h1, now = R.T, a = R.a; if (!M || M.bars.length < 200) return [];
   const L = R.levels.filter(l => !DRIFT.test(l.kind) && Math.abs(l.p - R.c) <= 3 * a && !(l.map === 'swings' && l.tf !== '1h') && !(l.t > now - 4 * H)).map(l => ({ f: l.map, p: l.p, l }));
-  const zs = clusterZ(L, .15 * a), i0 = firstAt(F, now - 4 * H); if (i0 < 0) return []; const o = F.bars[i0].o, out = [];
+  const B = M.bars, zs = clusterZ(L, .15 * a), i0 = Math.max(130, firstAt(M, now - 4 * H)); if (i0 < 0 || i0 >= B.length) return []; const o = B[i0].o, out = [];
   for (const z of zs) {
     if (Math.abs(z.p - o) < .2 * a) continue; const side = z.p > o ? 1 : -1; let i = -1;
-    for (let q = i0; q < F.bars.length; q++) if (side > 0 ? F.bars[q].h > z.p : F.bars[q].l < z.p) { i = q; break; }
-    if (i < 0) continue; const b = F.bars[i], closed = b.t + M15 <= now;
-    const inside = closed ? (side > 0 ? b.c < z.p : b.c > z.p) : (side > 0 ? R.c < z.p : R.c > z.p), call = inside ? 'rev' : 'cont', dir = call === 'rev' ? -side : side;
-    const aa = G.atr[lastClosed(G, b.t)] || a, entry = closed ? b.c : R.c, bk = zBucket(z.score);
-    const st = ZS ? ZS.rows.find(r => r.c === call && r.b === bk) : null;
-    const after = closed ? agg(F, b.t + M15, Infinity) : null, tp = entry + dir * aa, sl = entry - dir * aa;
-    let res = null; if (after) { const hitT = dir > 0 ? after.h >= tp : after.l <= tp, hitS = dir > 0 ? after.l <= sl : after.h >= sl; res = hitS && hitT ? 'done' : hitT ? 'win' : hitS ? 'loss' : null; }
-    out.push({ z, side, call, dir, signal: dir > 0 ? 'BUY' : 'SELL', closed, closeAt: b.t + M15, tt: b.t, entry, target: tp, stop: sl, a: aa, st, res, names: [...new Set(z.items.map(x => x.l.short || x.l.kind))] });
+    for (let q = i0; q < B.length; q++) if (side > 0 ? B[q].h > z.p : B[q].l < z.p) { i = q; break; }
+    if (i < 0) continue; const m = mssAfter(B, i, side), names = [...new Set(z.items.map(x => x.l.short || x.l.kind))], bk = zBucket(z.score);
+    if (!m) { if (B.length - 1 - i <= 60) out.push({ z, side, wait: true, tt: B[i].t, until: B[i].t + 61 * 60e3, names }); continue; }
+    const call = m.dir === -side ? 'rev' : 'cont', mb = B[m.j], closed = mb.t + 60e3 <= now, aa = G.atr[lastClosed(G, mb.t)] || a, entry = mb.c, tp = entry + m.dir * aa, sl = entry - m.dir * aa;
+    const st = ZM ? ZM.rows.find(r => r.c === call && r.b === bk) : null;
+    let res = null; for (let q = m.j + 1; q < B.length && q <= m.j + 240; q++) { const b = B[q], hs = m.dir > 0 ? b.l <= sl : b.h >= sl, ht = m.dir > 0 ? b.h >= tp : b.l <= tp; if (hs) { res = 'loss'; break; } if (ht) { res = 'win'; break; } }
+    out.push({ z, side, call, dir: m.dir, signal: m.dir > 0 ? 'BUY' : 'SELL', closed, tt: B[i].t, mt: mb.t, mssLvl: m.lvl, entry, target: tp, stop: sl, a: aa, st, res, names });
   }
-  return out.sort((x, y) => y.tt - x.tt).slice(0, 3);
+  const seen = new Map(); for (const x of out.sort((p, q) => q.z.score - p.z.score)) { const k = x.wait ? 'w' + x.z.p : x.mt + ':' + x.dir; if (!seen.has(k)) seen.set(k, x); } // one signal per 1m shift: the zone with most maps
+  return [...seen.values()].sort((x, y) => (y.mt || y.tt) - (x.mt || x.tt)).slice(0, 3);
+}
+
+/* ---------- zone break + 1-minute market structure shift (MSS) ---------- */
+// After a zone is traded through on 1m candles, wait up to 60 minutes for a 1m close through the latest 1m swing:
+// against the take it may be any swing, with the take it must be a swing formed after the take. Signal = that close's direction.
+function mssAfter(B, i, side, maxBars = 60) {
+  const L = 2, isH = j => j >= L && j + L < B.length && B[j].h > B[j - 1].h && B[j].h > B[j - 2].h && B[j].h >= B[j + 1].h && B[j].h >= B[j + 2].h,
+    isL = j => j >= L && j + L < B.length && B[j].l < B[j - 1].l && B[j].l < B[j - 2].l && B[j].l <= B[j + 1].l && B[j].l <= B[j + 2].l;
+  let sh = null, sl = null; for (let j = i - 2; j >= Math.max(L, i - 120); j--) { if (sh == null && isH(j)) sh = { p: B[j].h, j }; if (sl == null && isL(j)) sl = { p: B[j].l, j }; if (sh && sl) break; }
+  for (let q = i + 1; q <= i + maxBars && q < B.length; q++) {
+    const c = q - 2; if (c > i - 2) { if (isH(c)) sh = { p: B[c].h, j: c }; if (isL(c)) sl = { p: B[c].l, j: c }; }
+    const dnOk = sl && (side > 0 || sl.j > i), upOk = sh && (side < 0 || sh.j > i);
+    if (dnOk && B[q].c < sl.p) return { j: q, dir: -1, lvl: sl.p }; if (upOk && B[q].c > sh.p) return { j: q, dir: 1, lvl: sh.p };
+  }
+  return null;
+}
+let M1H = null, m1Loading = false, ZM = null;
+async function loadM1Hist(onDone, days = 30) {
+  if (m1Loading || M1H) return; m1Loading = true;
+  try {
+    const ixk = async end => SRC === 'xau' ? (await fj(`indexPriceKlines?pair=XAUUSDT&interval=1m&limit=1000` + (end ? `&endTime=${end}` : ''))).map(a => ({ t: +a[0], o: +a[1], h: +a[2], l: +a[3], c: +a[4], v: 0, tb: 0 })) : kl('PAXGUSDT', '1m', 1000, end);
+    let out = [], end; const from = Date.now() - days * D;
+    for (let i = 0; i < days * 1.5 + 2; i++) { const b = await ixk(end); if (!b.length) break; out = b.concat(out.filter(x => x.t > b.at(-1).t)); end = b[0].t - 1; if (b[0].t < from || b.length < 1000) break; }
+    M1H = series(shift(out), 60e3); zoneMssStats(); onDone && onDone();
+  } catch (e) { console.error('1m history', e); } finally { m1Loading = false; }
+}
+function zoneMssStats() {
+  if (!M1H) return null; const G = S.h1, B = M1H.bars, ev = []; let takes = 0, days = 0;
+  const k0 = tradeDay(B[0].t + 6 * H), k1 = tradeDay(Date.now());
+  for (let k = k0; k <= k1; k = addD(k, 1)) {
+    if (wd(k) === 0 || wd(k) === 6) continue; const Z = histZones(k); if (!Z) continue; const eod = at(k, 17), i0 = firstAt(M1H, Z.so); if (i0 < 0 || B[i0].t > Z.so + H) continue; days++;
+    for (const z of Z.zones) {
+      if (Math.abs(z.p - Z.open) < .2 * Z.a) continue; const side = z.p > Z.open ? 1 : -1; let i = -1;
+      for (let q = i0; q < B.length - 1 && B[q].t < eod; q++) if (side > 0 ? B[q].h > z.p : B[q].l < z.p) { i = q; break; }
+      if (i < 130) continue; takes++; const m = mssAfter(B, i, side); if (!m) continue; const a = G.atr[lastClosed(G, B[m.j].t)]; if (!(a > 0)) continue;
+      const w = entryOutcome(M1H, m.j, m.dir, a, 1, 240), x = entryOutcome(M1H, m.j, -m.dir, a, 1, 240), w5 = entryOutcome(M1H, m.j, m.dir, a, .5, 240), x5 = entryOutcome(M1H, m.j, -m.dir, a, .5, 240);
+      if (w == null || x == null) continue;
+      ev.push({ t: B[m.j].t, side, score: z.score, b: zBucket(z.score), call: m.dir === -side ? 'rev' : 'cont', dir: m.dir, w, x, w5, x5, wait: m.j - i });
+    }
+  }
+  { const m = new Map(); for (const e of ev) { const k = e.t + ':' + e.dir, o = m.get(k); if (!o || e.score > o.score) m.set(k, e); } ev.length = 0; ev.push(...m.values()); } // one trade per 1m shift
+  ev.sort((a, b) => a.t - b.t); const cutT = ev.length ? ev[Math.floor(ev.length * .6)].t : 0;
+  const fair = (f, k = '') => { const y = ev.filter(f), W = y.filter(e => e['w' + k] === 'win').length, L = y.filter(e => e['x' + k] === 'win').length; return { n: y.length, w: W, l: L, p: W + L ? W / (W + L) : NaN }; };
+  const both = f => ({ all: fair(f), tr: fair(e => e.t < cutT && f(e)), te: fair(e => e.t >= cutT && f(e)), h: fair(f, '5') });
+  const rows = []; for (const c of ['rev', 'cont']) for (let b = 0; b < 3; b++) rows.push({ c, b, ...both(e => e.call === c && e.b === b) });
+  ZM = { n: ev.length, takes, days, from: B[0].t, cutT, ev, rows, all: both(() => true), rev: both(e => e.call === 'rev'), cont: both(e => e.call === 'cont') };
+  return ZM;
 }
 
 /* ---------- live verdict: reversal or continuation, decided at the close of the 15m candle that took the level ---------- */
@@ -595,5 +642,5 @@ function cot() {
   return R.map((r, i) => { const net = r.mmL - r.mmS, w = R.slice(Math.max(0, i - 155), i + 1).map(x => x.mmL - x.mmS); return { ...r, net, ch: i ? net - (R[i - 1].mmL - R[i - 1].mmS) : null, pct: w.filter(x => x <= net).length / w.length }; });
 }
 
-window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, offVer: () => offVer, FEAT, SIGN, loadF15, verdicts: () => VD, verdictsNow, zones: () => ZS, zonesNow, ZB, ZFAM, sweepStats, sweeps: () => SW, sweepsNow, SWG, src: () => SRC, setUserOff, userOff: () => SRC === 'xau' ? spotOff : 0, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
+window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, offVer: () => offVer, FEAT, SIGN, loadF15, verdicts: () => VD, verdictsNow, zones: () => ZS, zonesNow, zoneMss: () => ZM, loadM1Hist, ZB, ZFAM, sweepStats, sweeps: () => SW, sweepsNow, SWG, src: () => SRC, setUserOff, userOff: () => SRC === 'xau' ? spotOff : 0, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
 })();
