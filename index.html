@@ -8,7 +8,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23d9a520'/%3E%3Ctext x='16' y='22' font-size='15' font-family='Arial' font-weight='700' text-anchor='middle' fill='%232a1c00'%3EAu%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/style.css?v=1796889702">
+<link rel="stylesheet" href="assets/style.css?v=1796890393">
 <script>try{const t=localStorage.getItem('lq-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
 </head>
 <body>
@@ -20,6 +20,7 @@
       <span class="px num" id="px">—</span>
       <span class="chg num" id="chg"></span>
       <span class="pill" id="live"><span class="dot"></span>Live</span>
+      <button class="iconbtn" id="calbtn" title="Match the price to your broker">Match broker</button>
       <button class="iconbtn" id="theme" title="Light / dark">Dark mode</button>
     </div>
   </div>
@@ -39,8 +40,22 @@
   <div class="foot">Data: Binance XAUUSDT index (spot gold composite) and perpetual volume, CFTC, GLD options, Myfxbook. Statistics and indicator levels only, not financial advice.</div>
 </div>
 <div class="tip" id="tip"></div>
+<div class="calpop" id="calpop" hidden>
+  <b>Match your broker's price</b>
+  <p class="note">Brokers quote gold a little differently. Type the price your broker or TradingView shows right now and every chart, level and number on this site moves by the same amount.</p>
+  <div style="display:flex;gap:8px"><input id="calin" type="number" step="0.01" inputmode="decimal" placeholder="e.g. 3777.10"><button class="btn" id="calsave">Match</button></div>
+  <div class="note" id="calnow" style="margin-top:8px"></div>
+  <div style="border-top:1px solid var(--line2);margin:12px 0 0;padding-top:10px">
+    <b style="font-size:13px">Auto-match OANDA (optional)</b>
+    <p class="note">Keeps the site matched to OANDA's XAU/USD all the time. Needs your OANDA API token (OANDA hub, Manage API Access; a free demo account works). It stays only in this browser.</p>
+    <div style="display:flex;gap:8px"><input id="oatok" type="password" placeholder="OANDA API token" autocomplete="off"><select id="oaenv" style="height:34px;border:1px solid var(--line);border-radius:8px;background:var(--card2);color:var(--ink)"><option value="practice">Demo</option><option value="live">Live</option></select></div>
+    <div style="display:flex;gap:8px;margin-top:8px"><button class="btn" id="oasave" style="height:30px;font-size:12.5px">Turn on</button><button class="btn ghost" id="oaoff">Turn off</button></div>
+    <div class="note" id="oastat" style="margin-top:6px"></div>
+  </div>
+  <div style="display:flex;gap:8px;margin-top:10px"><button class="btn ghost" id="calreset">Reset to spot index</button><button class="btn ghost" id="calclose">Close</button></div>
+</div>
 <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
-<script src="assets/engine.js?v=1796889702"></script>
-<script src="assets/app.js?v=1796889702"></script>
+<script src="assets/engine.js?v=1796890393"></script>
+<script src="assets/app.js?v=1796890393"></script>
 </body>
 </html>

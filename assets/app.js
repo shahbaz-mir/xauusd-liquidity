@@ -351,9 +351,34 @@ document.addEventListener('mousemove', e => {
   tip.style.display = 'none';
 });
 window.addEventListener('hashchange', route);
+function calText() { const o = LQ.userOff(); $('calnow').innerHTML = LQ.src() !== 'xau' ? 'Not available in fallback mode.' : o ? `Adjusted by <b>${o > 0 ? '+' : '−'}$${money(Math.abs(o))}</b> (${Math.round(Math.abs(o) * 10)} pips) from the spot index.` : 'Showing the raw spot index (no adjustment).'; $('calbtn').textContent = o ? `Broker ${o > 0 ? '+' : '−'}${Math.abs(o).toFixed(2)}` : 'Match broker'; }
+$('calbtn').onclick = () => { const p = $('calpop'); p.hidden = !p.hidden; if (!p.hidden && R) { $('calin').value = R.c.toFixed(2); $('calin').focus(); $('calin').select(); } calText(); };
+$('calclose').onclick = () => { $('calpop').hidden = true; };
+const applyCal = o => { if (!LQ.setUserOff(o)) return; update(); if (page && page.ch) page.ch.live(); calText(); };
+$('calsave').onclick = () => { const v = +$('calin').value; if (!(v > 0) || !R) return; const base = LQ.S.m5.bars.at(-1).c - LQ.userOff(), o = +(v - base).toFixed(2); if (Math.abs(o) > 50) { $('calnow').textContent = 'That is more than $50 away from spot. Check the number.'; return; } applyCal(o); };
+$('calin').addEventListener('keydown', e => { if (e.key === 'Enter') $('calsave').click(); });
+$('calreset').onclick = () => { oaStop(); applyCal(0); };
+// OANDA auto-match: every 5 s compare OANDA's XAU_USD mid with the spot index and keep the offset in step
+let OA = null; try { OA = JSON.parse(localStorage.getItem('lq-oanda') || 'null'); } catch (e) { }
+const oaHost = env => env === 'live' ? 'https://api-fxtrade.oanda.com' : 'https://api-fxpractice.oanda.com';
+async function oaTick() {
+  if (!OA || !R || LQ.src() !== 'xau') return; const H = { headers: { Authorization: 'Bearer ' + OA.tok } }, host = oaHost(OA.env);
+  try {
+    if (!OA.acct) { const j = await (await fetch(host + '/v3/accounts', H)).json(); if (!j.accounts || !j.accounts.length) throw new Error(j.errorMessage || 'no account for this token'); OA.acct = j.accounts[0].id; localStorage.setItem('lq-oanda', JSON.stringify(OA)); }
+    const r = await fetch(`${host}/v3/accounts/${OA.acct}/pricing?instruments=XAU_USD`, H), j = await r.json(); if (!r.ok) throw new Error(j.errorMessage || 'HTTP ' + r.status);
+    const q = j.prices && j.prices[0]; if (!q) throw new Error('no XAU_USD price'); const mid = (+q.bids[0].price + +q.asks[0].price) / 2, base = LQ.S.m5.bars.at(-1).c - LQ.userOff(), o = +(mid - base).toFixed(2);
+    if (Math.abs(o) <= 50 && Math.abs(o - LQ.userOff()) >= .1) applyCal(o);
+    $('oastat').innerHTML = `<span class="up">On</span> · OANDA ${money(mid)} · adjustment ${o >= 0 ? '+' : '−'}$${money(Math.abs(o))}`;
+  } catch (e) { $('oastat').innerHTML = `<span class="dn">Could not reach OANDA:</span> ${esc(e.message || e)}. ${/fetch/i.test(String(e.message)) ? 'OANDA may block requests from websites; use the manual Match above instead.' : ''}`; }
+}
+function oaStop() { OA = null; localStorage.setItem('lq-oanda', 'null'); $('oastat').textContent = 'Off'; }
+$('oasave').onclick = () => { const tok = $('oatok').value.trim(); if (!tok) return; OA = { tok, env: $('oaenv').value }; localStorage.setItem('lq-oanda', JSON.stringify(OA)); $('oatok').value = ''; $('oastat').textContent = 'Connecting…'; oaTick(); };
+$('oaoff').onclick = oaStop;
+if (OA) $('oastat').textContent = 'On'; setInterval(oaTick, 5000);
+
 
 LQ.boot(f => { const b = $('lbar'); if (b) b.style.width = Math.round(f * 100) + '%'; }).then(() => {
-  recompute(); header(); route(); openWS();
+  recompute(); header(); route(); openWS(); calText();
   setInterval(update, 5000);
   setInterval(() => LQ.refresh().catch(() => { $('live').innerHTML = '<span class="dot" style="background:#f06464"></span>Reconnecting'; }), 30e3);
   setInterval(() => LQ.spot(), 60e3);

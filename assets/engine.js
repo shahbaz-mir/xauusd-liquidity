@@ -80,7 +80,7 @@ const raw = {}, S = {}; let spotOff = 0, spotOk = false, flows = null, flowsSrc 
 const shift = bars => bars.map(b => ({ ...b, o: b.o + spotOff, h: b.h + spotOff, l: b.l + spotOff, c: b.c + spotOff }));
 function rebuild() { S.h1 = series(shift(raw.h1), H); S.m15 = series(shift(raw.m15), M15); S.m5 = series(shift(raw.m5), M5); }
 async function spot() { // only for the PAXG fallback: shift PAXG onto spot with a fresh spot quote
-  if (SRC === 'xau') { spotOk = true; return; }
+  if (SRC === 'xau') { spotOk = true; return; } // in XAU mode spotOff is only the user's broker calibration
   const src = [async () => +(await (await fetch(FAPI + 'premiumIndex?symbol=XAUUSDT')).json()).indexPrice,
     async () => { const j = await (await fetch('https://api.gold-api.com/price/XAU')).json(); if (Date.now() - Date.parse(j.updatedAt) > 5 * 60e3) throw new Error('stale'); return +j.price; }];
   const last = raw.m5 && raw.m5.length ? raw.m5.at(-1).c : raw.h1.at(-1).c;
@@ -93,8 +93,10 @@ async function loadFlows() {
   if (best) { flows = best.j; flowsSrc = best.u; }
   return flows;
 }
+const userOff = () => { try { return +localStorage.getItem('lq-cal') || 0; } catch (e) { return 0; } };
+function setUserOff(o) { if (SRC !== 'xau') return false; try { o ? localStorage.setItem('lq-cal', String(o)) : localStorage.removeItem('lq-cal'); } catch (e) { } spotOff = o || 0; offVer++; rebuild(); stats(); return true; }
 async function boot(progress) {
-  try { await xk('5m', 2); SRC = 'xau'; } catch (e) { SRC = 'paxg'; }
+  try { await xk('5m', 2); SRC = 'xau'; spotOff = userOff(); } catch (e) { SRC = 'paxg'; }
   let done = 0; const tot = 11, tick = () => progress && progress(Math.min(1, ++done / tot));
   const one = async int => { const x = await getK(int, 1000); tick(); return x; };
   const [h1, m15, m5] = await Promise.all([hist('1h', 9, tick), one('15m'), one('5m')]);
@@ -294,7 +296,7 @@ function compute(T = Date.now()) {
 
   // options and retail (from flows.json)
   const op = flows && flows.options && flows.options.callWall && Date.now() - Date.parse(flows.options.asof) < 4 * D ? flows.options : null;
-  if (op) { [['Call wall', 'Call wall', op.callWall, 1.5], ['Put wall', 'Put wall', op.putWall, 1.5], ['Max pain', 'Max pain', op.maxPain, 1.2], ['Gamma flip', 'Γ flip', op.flip, 1.2]].forEach(([kind, short, p, w]) => p && add('options', { kind, short, p, ref: 1, w })); }
+  if (op) { [['Call wall', 'Call wall', op.callWall, 1.5], ['Put wall', 'Put wall', op.putWall, 1.5], ['Max pain', 'Max pain', op.maxPain, 1.2], ['Gamma flip', 'Γ flip', op.flip, 1.2]].forEach(([kind, short, p, w]) => p && add('options', { kind, short, p: p + (SRC === 'xau' ? spotOff : 0), ref: 1, w })); }
   const rt = flows && flows.retail && flows.retail.longPct != null ? flows.retail : null;
   if (rt) { if (rt.avgLong) add('retail', { kind: 'Retail average long entry', short: 'Retail L avg', p: rt.avgLong, ref: 1, w: 1.2 }); if (rt.avgShort) add('retail', { kind: 'Retail average short entry', short: 'Retail S avg', p: rt.avgShort, ref: 1, w: 1.2 }); }
 
@@ -341,5 +343,5 @@ function cot() {
   return R.map((r, i) => { const net = r.mmL - r.mmS, w = R.slice(Math.max(0, i - 155), i + 1).map(x => x.mmL - x.mmS); return { ...r, net, ch: i ? net - (R[i - 1].mmL - R[i - 1].mmS) : null, pct: w.filter(x => x <= net).length / w.length }; });
 }
 
-window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, offVer: () => offVer, src: () => SRC, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
+window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, offVer: () => offVer, src: () => SRC, setUserOff, userOff: () => SRC === 'xau' ? spotOff : 0, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
 })();
