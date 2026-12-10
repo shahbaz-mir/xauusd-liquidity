@@ -105,14 +105,16 @@ async function boot(progress) {
   rebuild(); stats(); try { sweepStats(); } catch (err) { console.error(err); }
 }
 async function refresh() {
-  const [h1, m15, m5, m1] = await Promise.all([getK('1h', 3), getK('15m', 3), getK('5m', 3), getK('1m', 3)]);
+  // fetch enough candles to cover any gap (a sleeping laptop or a throttled background tab), not just the last 3
+  const need = (k, tf) => { const a = raw[k] || []; let i = a.length - 1; while (i >= 0 && a[i].lv) i--; const last = i >= 0 ? a[i].t : 0; return Math.max(3, Math.min(1000, Math.ceil((Date.now() - last) / tf) + 3)); };
+  const [h1, m15, m5, m1] = await Promise.all([getK('1h', need('h1', H)), getK('15m', need('m15', M15)), getK('5m', need('m5', M5)), getK('1m', need('m1', 60e3))]);
   raw.h1 = merge(raw.h1, h1); raw.m15 = merge(raw.m15, m15); raw.m5 = merge(raw.m5, m5); raw.m1 = merge(raw.m1, m1); rebuild();
 }
 function tick(px) { // live price (XAU index, or PAXG in fallback mode): update the forming 5m/15m/1h candles
   const p = px, now = Date.now(); let fresh = false; // same units as the raw candles
   for (const [k, tf] of [['m1', 60e3], ['m5', M5], ['m15', M15], ['h1', H]]) {
     const a = raw[k]; if (!a || !a.length) continue; const t = Math.floor(now / tf) * tf; let b = a.at(-1);
-    if (b.t < t) { b = { t, o: b.c, h: b.c, l: b.c, c: b.c, v: 0, tb: 0 }; a.push(b); fresh = true; }
+    if (b.t < t) { b = { t, o: b.c, h: b.c, l: b.c, c: b.c, v: 0, tb: 0, lv: 1 }; a.push(b); fresh = true; } // lv = built from live ticks, replaced by the exchange candle on refresh
     if (b.t === t) { b.c = p; b.h = Math.max(b.h, p); b.l = Math.min(b.l, p); }
     const s = S[k]; if (!s) continue;
     if (fresh || s.bars.length !== a.length) { fresh = true; continue; }

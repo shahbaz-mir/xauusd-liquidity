@@ -577,6 +577,8 @@ if (OA) $('oastat').textContent = 'On'; setInterval(oaTick, 5000);
 LQ.boot(f => { const b = $('lbar'); if (b) b.style.width = Math.round(f * 100) + '%'; }).then(() => {
   recompute(); header(); route(); openWS(); calText(); LQ.loadF15(() => { update(); LQ.loadM1Hist(() => update()); }); setTimeout(autoTick, 1500); window.HM && HM.start();
   setInterval(update, 5000);
+  // coming back to the tab (or waking the laptop): pull the missed candles at once so every level is rebuilt on fresh data
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) LQ.refresh().then(update).catch(() => { }); });
   setInterval(() => LQ.refresh().catch(() => { $('live').innerHTML = '<span class="dot" style="background:#f06464"></span>Reconnecting'; }), 30e3);
   setInterval(() => LQ.spot(), 60e3);
   setInterval(() => LQ.loadFlows(), 15 * 60e3);
