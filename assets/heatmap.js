@@ -25,18 +25,27 @@ function diff(e) {
   HM.prevU = e.u; applyLevels('b', e.b); applyLevels('a', e.a);
 }
 function onTrade(t) { // aggTrade: m = buyer is maker -> a sell hit the bid
+  const id = +t.a; if (id && id <= (HM.lastA || 0)) return; if (id) HM.lastA = id; HM.lastTr = Date.now();
   const p = +t.p, q = +t.q, s = t.m ? -1 : 1; HM.trades.push({ t: +t.T || Date.now(), p, q, s }); const k = bk(p); HM.tq.set(k, (HM.tq.get(k) || 0) + q);
 }
-function reopen(top20) {
-  try { HM.ws && (HM.ws.onclose = null, HM.ws.close()); } catch (e) { }
-  const s = top20 || HM.mode === 'top20' ? 'xauusdt@depth20@100ms/xauusdt@aggTrade' : 'xauusdt@depth@100ms/xauusdt@aggTrade';
-  const ws = HM.ws = new WebSocket('wss://fstream.binance.com/stream?streams=' + s);
-  ws.onmessage = ev => { const m = JSON.parse(ev.data), j = m.data || m; HM.lastEv = Date.now();
-    if (j.e === 'aggTrade') return onTrade(j);
-    if (j.e === 'depthUpdate') { if (HM.mode === 'top20' || (m.stream || '').includes('depth20')) { HM.book.b.clear(); HM.book.a.clear(); applyLevels('b', j.b); applyLevels('a', j.a); HM.mode = 'top20'; } else diff(j); } };
-  ws.onopen = () => { HM.tries = 0; if (HM.mode !== 'top20') { HM.synced = false; HM.buf = []; setTimeout(snapshot, 600); } };
-  ws.onclose = () => { HM.tries++; setTimeout(() => reopen(), Math.min(20e3, 2e3 * HM.tries)); };
+// raw single streams (some browsers and networks get nothing from the combined /stream endpoint), each with a REST fallback
+function sock(name, url, onMsg) {
+  const old = HM['ws_' + name]; try { old && (old.onclose = null, old.close()); } catch (e) { }
+  const ws = HM['ws_' + name] = new WebSocket(url); let tries = HM['tr_' + name] || 0;
+  ws.onmessage = ev => { HM.lastEv = Date.now(); const m = JSON.parse(ev.data); onMsg(m.data || m); };
+  ws.onopen = () => { HM['tr_' + name] = 0; if (name === 'depth' && HM.mode !== 'top20') { HM.synced = false; HM.buf = []; setTimeout(snapshot, 600); } };
+  ws.onclose = () => { HM['tr_' + name] = ++tries; setTimeout(() => name === 'depth' ? openDepth() : openTrades(), Math.min(20e3, 2e3 * tries)); };
   ws.onerror = () => { try { ws.close(); } catch (e) { } };
+}
+const openTrades = () => sock('trades', 'wss://fstream.binance.com/ws/xauusdt@aggTrade', j => { if (j.e === 'aggTrade') onTrade(j); });
+const openDepth = () => sock('depth', 'wss://fstream.binance.com/ws/xauusdt@' + (HM.mode === 'top20' ? 'depth20@100ms' : 'depth@100ms'), j => { if (j.e !== 'depthUpdate') return; HM.lastDp = Date.now();
+  if (HM.mode === 'top20') { HM.book.b.clear(); HM.book.a.clear(); applyLevels('b', j.b); applyLevels('a', j.a); } else diff(j); });
+function reopen(top20) { if (top20) HM.mode = 'top20'; openDepth(); if (!HM.ws_trades) openTrades(); }
+async function restPoll() {
+  const now = Date.now();
+  if (now - (HM.lastTr || 0) > 6000) try { const r = await fetch('https://fapi.binance.com/fapi/v1/aggTrades?symbol=XAUUSDT&limit=500', { cache: 'no-store' }); if (r.ok) { const a = await r.json(); for (const t of a) onTrade(t); HM.tradeSrc = 'REST'; } } catch (e) { }
+  else HM.tradeSrc = 'stream';
+  if (now - (HM.lastDp || 0) > 6000) try { const r = await fetch('https://fapi.binance.com/fapi/v1/depth?symbol=XAUUSDT&limit=1000', { cache: 'no-store' }); if (r.ok) { const j = await r.json(); HM.book.b.clear(); HM.book.a.clear(); applyLevels('b', j.bids); applyLevels('a', j.asks); HM.lastEv = now; if (HM.mode !== 'top20') HM.mode = 'rest'; } } catch (e) { }
 }
 
 // every 250 ms: freeze the book into one column of the heatmap (buckets within $30 of the mid) and check the big walls
@@ -63,7 +72,7 @@ function walls(c, mid) {
   for (const [k, w] of HM.walls) if (Math.abs(k - bk(mid)) > bk(12)) HM.walls.delete(k);
   HM.events.length = Math.min(HM.events.length, 40);
 }
-HM.start = () => { if (HM.started || LQ.src() !== 'xau') return; HM.started = true; reopen(); setInterval(column, HM.colMs); };
+HM.start = () => { if (HM.started || LQ.src() !== 'xau') return; HM.started = true; reopen(); setInterval(column, HM.colMs); setInterval(restPoll, 3000); };
 
 /* ---------- drawing ---------- */
 const CMAP = [[0, [12, 18, 40]], [.2, [20, 60, 140]], [.45, [0, 170, 200]], [.7, [250, 220, 60]], [.88, [255, 120, 30]], [1, [255, 255, 255]]];
@@ -129,7 +138,7 @@ P.heatmap = {
   update() { },
   panel() {
     const V = HM.view, age = HM.lastEv ? (Date.now() - HM.lastEv) / 1000 : Infinity;
-    $('hms').textContent = HM.mode === 'connecting' || !HM.cols.length ? 'connecting to Binance…' : `${HM.mode === 'full' ? 'full book (1000 levels)' : 'top 20 levels each side'} · ${age < 3 ? 'live' : 'stalled ' + Math.round(age) + 's'} · ${Math.round(HM.cols.length * HM.colMs / 60e3 * 10) / 10} min recorded`;
+    $('hms').textContent = HM.mode === 'connecting' || !HM.cols.length ? 'connecting to Binance…' : `${HM.mode === 'full' ? 'full book (1000 levels)' : HM.mode === 'rest' ? 'full book, refreshed every 3 s (stream not reaching this browser)' : 'top 20 levels each side'} · ${age < 3 ? 'live' : 'stalled ' + Math.round(age) + 's'} · ${Math.round(HM.cols.length * HM.colMs / 60e3 * 10) / 10} min recorded`;
     if (V) { const L = V.last, mid = (L.bb + L.ba) / 2, ws = []; for (let i = 0; i < L.v.length; i++) { const p = (L.lo + i) * HM.step; if (Math.abs(p - mid) <= 8 && L.v[i] > 0) ws.push([p + L.off, L.v[i], L.sd[i]]); }
       ws.sort((a, b) => b[1] - a[1]); { const med = ws.map(w => w[1]).sort((a, b) => a - b)[Math.floor(ws.length / 2)] || 0; for (let i = ws.length - 1; i >= 0; i--) if (ws[i][1] < med * 3) ws.splice(i, 1); } const c = V.last.bb + V.last.off;
       $('hmw2').innerHTML = ws.length ? `<table class="t"><thead><tr><th>Price</th><th>Side</th><th class="r">Size (oz)</th><th class="r">Distance</th></tr></thead><tbody>${ws.slice(0, 8).sort((a, b) => b[0] - a[0]).map(w => `<tr><td class="num"><b>${money(w[0])}</b></td><td>${w[2] > 0 ? '<span class="dn">Sell wall</span>' : '<span class="up">Buy wall</span>'}</td><td class="r num">${w[1].toFixed(1)}</td><td class="r num">${(w[0] - c >= 0 ? '+' : '−')}$${Math.abs(w[0] - c).toFixed(2)}</td></tr>`).join('')}</tbody></table>` : (HM.cols.length ? '<div class="empty">No order near price is more than 3x the typical size right now.</div>' : '<div class="empty">No book yet</div>'); }

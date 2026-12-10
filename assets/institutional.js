@@ -32,7 +32,7 @@ function windows(now) {
 /* ---------- whale tape and icebergs, from the order book recorder ---------- */
 function tape(now) {
   const H = window.HM; if (!H || !H.trades.length) return null; const tr = H.trades.filter(t => t.t > now - 15 * 6e4); if (tr.length < 20) return null;
-  const qs = tr.map(t => t.q).sort((a, b) => a - b), med = qs[qs.length >> 1], p99 = qs[Math.floor(qs.length * .99)], th = Math.max(p99, med * 8);
+  const qs = tr.map(t => t.q).sort((a, b) => a - b), med = qs[qs.length >> 1], p99 = qs[Math.floor(qs.length * .99)], th = p99;
   const big = tr.filter(t => t.q >= th), buy = big.filter(t => t.s > 0).reduce((s, t) => s + t.q, 0), sell = big.filter(t => t.s < 0).reduce((s, t) => s + t.q, 0);
   const all = tr.reduce((s, t) => s + t.q, 0), off = H.cols.length ? H.cols.at(-1).off : 0;
   return { th, big: big.slice(-14).reverse(), buy, sell, share: all ? (buy + sell) / all : NaN, off, n: tr.length };
@@ -92,7 +92,7 @@ P.institutional = {
     const k = (l, v, s, col) => `<div class="kpi"><div class="l">${l}</div><div class="v"${col ? ` style="color:${col}"` : ''}>${v}</div><div class="s">${s}</div></div>`;
     $('ik').innerHTML = k(live ? 'Window live now' : 'Next window', esc((live || nx || W[0]).name.replace(' (settlement)', '')), live ? 'big orders active' : nx ? `in ${dur(nx.t - now)} · ${fLoc(nx.t)} your time` : 'tomorrow') +
       k('Month-end', me.left === 0 ? 'Today' : me.left + ' days', me.quarter ? 'quarter-end rebalancing' : 'fund rebalancing day', me.left <= 1 ? 'var(--f-positioning)' : '') +
-      k('Whale flow (15 min)', T ? `${T.buy >= T.sell ? 'Buyers' : 'Sellers'} ${Math.round(Math.max(T.buy, T.sell) / Math.max(T.buy + T.sell, 1e-9) * 100)}%` : '—', T ? `${T.buy.toFixed(0)} oz bought · ${T.sell.toFixed(0)} oz sold in big prints` : 'waiting for trades', T ? (T.buy >= T.sell ? 'var(--up)' : 'var(--dn)') : '') +
+      k('Whale flow (15 min)', T && T.buy + T.sell > 0 ? `${T.buy >= T.sell ? 'Buyers' : 'Sellers'} ${Math.round(Math.max(T.buy, T.sell) / Math.max(T.buy + T.sell, 1e-9) * 100)}%` : '—', T ? `${T.buy.toFixed(0)} oz bought · ${T.sell.toFixed(0)} oz sold in big prints` : 'waiting for trades', T ? (T.buy >= T.sell ? 'var(--up)' : 'var(--dn)') : '') +
       k('Week VWAP', wk ? money(wk.p) : '—', wk ? `price ${c >= wk.p ? 'above, buyers in control' : 'below, sellers in control'}` : '', wk ? (c >= wk.p ? 'var(--up)' : 'var(--dn)') : '');
   },
   fast() {
