@@ -51,10 +51,12 @@ class LChart {
     } else {
       R.levels.forEach(l => { if (!o.maps.has(l.map) || (!l.live && !o.taken) || Math.abs(l.p - R.c) > lim) return; items.push({ p: l.p, lo: l.lo, hi: l.hi, w: l.w, col: mapColor(l.map), txt: l.short, fam: MAP[l.map].fam, dim: !l.live, solid: l.w >= 1.5 }); });
     }
+    if (!o.zones || o.showCalls) { for (const v of LQ.verdictsNow(R).slice(0, 2)) { if (v.res) continue; items.push({ p: v.target, w: 3, col: v.call === 'rev' ? css('--f-structure') : css('--f-positioning'), txt: `${v.call === 'rev' ? 'Reversal' : 'Continuation'} target`, solid: false }); } }
     // one label for levels within 0.06 ATR of each other
     items.sort((x, y) => x.p - y.p); const groups = [];
     for (const it of items) { const g = groups.at(-1); if (g && it.p - g.p0 <= .06 * R.a && !it.lo && !g.lo) { g.list.push(it); g.p = (g.p * (g.list.length - 1) + it.p) / g.list.length; } else groups.push({ p0: it.p, p: it.p, lo: it.lo, hi: it.hi, list: [it] }); }
     groups.forEach(g => { g.w = g.list.reduce((t, x) => t + x.w, 0); g.dim = g.list.every(x => x.dim); g.col = g.list.slice().sort((x, y) => y.w - x.w)[0].col; });
+    try { const tf = { '1m': 60e3, '5m': LQ.M5, '15m': LQ.M15, '1h': LQ.H }[this.opt.tf]; this.cs.setMarkers(LQ.verdictsNow(R).slice(0, 3).map(v => ({ time: nyTime(Math.floor(v.l.tt / tf) * tf), position: v.side > 0 ? 'aboveBar' : 'belowBar', color: v.call === 'rev' ? css('--f-structure') : css('--f-positioning'), shape: v.call === 'rev' ? (v.side > 0 ? 'arrowDown' : 'arrowUp') : (v.side > 0 ? 'arrowUp' : 'arrowDown'), text: `${v.call === 'rev' ? 'Rev' : 'Cont'}${v.st ? ' ' + pc(v.st.right) : ''}` })).sort((p, q) => p.time - q.time)); } catch (e) { }
     for (const it of items) this.lines.push(this.cs.createPriceLine({ price: it.p, color: it.col + (it.dim ? '55' : it.solid ? 'bb' : '77'), lineWidth: it.w >= 2 ? 2 : 1, lineStyle: it.solid ? 0 : 2, axisLabelVisible: false, title: '' }));
     this.groups = groups; this.sig = '';
   }
@@ -125,7 +127,7 @@ const P = {};
 P.overview = {
   mount(m) {
     m.innerHTML = ptitle('Gold liquidity overview', 'Where the stops and resting orders sit around XAU/USD right now, from every liquidity map combined. Levels that several maps agree on are merged into one row.') +
-      '<div class="kpis" id="kp"></div><div class="grid2"><div><div class="card"><div class="hd"><h3>Liquidity ladder</h3><span class="sub">untaken levels, nearest first</span></div><div class="bd flush" id="lad"></div></div></div><div><div class="card"><div class="hd"><h3>Draw on liquidity</h3><span class="sub">strongest pool each side</span></div><div class="bd" id="dol"></div></div><div class="card"><div class="hd"><h3>After the sweep</h3><span class="sub">what usually happens next</span><span class="right"><a href="#/sweeps">Backtest →</a></span></div><div class="bd" id="aft"></div></div><div class="card"><div class="hd"><h3>Maps at a glance</h3><span class="right"><a href="#/maps">All maps →</a></span></div><div class="bd flush" id="mg"></div></div></div></div>' +
+      '<div class="kpis" id="kp"></div><div class="grid2"><div><div class="card"><div class="hd"><h3>Liquidity ladder</h3><span class="sub">untaken levels, nearest first</span></div><div class="bd flush" id="lad"></div></div></div><div><div class="card"><div class="hd"><h3>Draw on liquidity</h3><span class="sub">strongest pool each side</span></div><div class="bd" id="dol"></div></div><div class="card"><div class="hd"><h3>Live call after a sweep</h3><span class="sub">reversal or continuation</span><span class="right"><a href="#/sweeps">Accuracy →</a></span></div><div class="bd" id="aft"></div></div><div class="card"><div class="hd"><h3>Maps at a glance</h3><span class="right"><a href="#/maps">All maps →</a></span></div><div class="bd flush" id="mg"></div></div></div></div>' +
       `<div class="card"><div class="hd"><h3>Key liquidity on the chart</h3><span class="sub">session pools, equal highs/lows and 3+ map confluence</span><span class="right">${seg('otf', [['1m', '1m'], ['5m', '5m'], ['15m', '15m'], ['1h', '1h']], '15m')}<a href="#/chart" style="margin-left:6px">Full chart →</a></span></div><div class="chartbox sm" id="oc"></div></div>`;
     this.ch = new LChart($('oc'), { tf: '15m', maps: new Set(['pools', 'swings', 'gaps', 'options', 'retail']) });
     onSeg('otf', v => { this.ch.setTf(v); this.ch.levels(R); });
@@ -145,7 +147,7 @@ P.overview = {
     const dl = (z, sd) => z ? `<div style="display:flex;align-items:center;gap:14px;padding:10px 0;border-bottom:1px solid var(--line2)"><div style="font-size:22px" class="${sd > 0 ? 'up' : 'dn'}">${sd > 0 ? '▲' : '▼'}</div><div style="flex:1;min-width:0"><div style="font-weight:700;font-size:16px" class="num">${money(z.p)} <span class="faint" style="font-size:12px;font-weight:500">${sd > 0 ? 'buy-side' : 'sell-side'} · ${z.score} map${z.score > 1 ? 's' : ''}</span></div><div style="margin-top:4px">${chipsFor(z, 6)}</div></div><div style="text-align:right"><div style="font-weight:700;font-size:18px" class="num">${pc(z.ch1)}</div><div class="faint" style="font-size:11.5px">next hour · ${pc(z.ch4)} in 4h</div></div></div>` : `<div class="empty">No strong pool ${sd > 0 ? 'above' : 'below'} within 3 ATR.</div>`;
     const more = d.up && d.dn ? (d.up.ch1 > d.dn.ch1 + .05 ? 'The pool above is more likely to be reached first.' : d.dn.ch1 > d.up.ch1 + .05 ? 'The pool below is more likely to be reached first.' : 'Both sides are about equally likely in the next hour.') : '';
     $('dol').innerHTML = dl(d.up, 1) + dl(d.dn, -1) + `<p class="note" style="margin:10px 0 0">${more} Chances come from how far price travelled in the next 1 and 4 hours on every ${SESS[R.sess]} hour of the past year, at this distance in ATR.</p>`;
-    $('aft').innerHTML = sweepCardHTML(LQ.sweepsNow(R));
+    $('aft').innerHTML = verdictCardHTML(LQ.verdictsNow(R));
     $('mg').innerHTML = `<table class="t"><thead><tr><th>Map</th><th class="r">Nearest above</th><th class="r">Nearest below</th><th class="r">Untaken</th></tr></thead><tbody>${MAPS.map(m => { const L = R.levels.filter(l => l.map === m.id && l.live), a = L.filter(l => l.pos > 0).sort((x, y) => x.p - y.p)[0], b = L.filter(l => l.pos < 0).sort((x, y) => y.p - x.p)[0];
       return `<tr><td><a href="#/map/${m.id}" style="color:var(--ink);display:inline-flex;align-items:center;gap:8px">${sw(m.id)}${esc(m.name)}</a></td><td class="r num">${a ? `${money(a.p)} <span class="faint">${esc(a.short)}</span>` : '<span class="faint">—</span>'}</td><td class="r num">${b ? `${money(b.p)} <span class="faint">${esc(b.short)}</span>` : '<span class="faint">—</span>'}</td><td class="r num">${L.length || '<span class="faint">0</span>'}</td></tr>`; }).join('')}</tbody></table>`;
     const top = [1, -1].flatMap(sd => Z.filter(z => z.pos === sd && z.datr <= 2.5 && (z.score >= 3 || z.items.some(l => (l.map === 'pools' && !l.ref) || l.eq))).sort((x, y) => y.weight - x.weight).slice(0, 5));
@@ -338,13 +340,20 @@ function sweepCardHTML(list) {
 P.sweeps = {
   mount(m) {
     m.innerHTML = ptitle('After the sweep', 'What gold did next every time a liquidity level was taken over the past year: did it reverse or keep going? Measured on 1h candles of the XAU/USD spot index.') +
-      '<div class="card"><div class="hd"><h3>Live: levels taken in the last 4 hours</h3></div><div class="bd" id="swl"></div></div>' +
+      '<div class="card"><div class="hd"><h3>Live call</h3><span class="sub">decided at the close of the 15m candle that took the level</span></div><div class="bd" id="swl"></div></div>' +
+      '<div class="card"><div class="hd"><h3>Accuracy of the live call</h3><span class="sub" id="vds"></span></div><div class="bd flush" id="vdt"></div></div>' +
+      '<div class="callout">Below: the same takes judged on 1h candles (the call waits for the 1h close). Slower, but a useful cross-check.</div>' +
       '<div class="legend" style="border:0;padding:0 0 12px"><span><span class="sw" style="background:var(--f-structure)"></span>Rev = reversal (1 ATR back the other side first)</span><span><span class="sw" style="background:var(--f-positioning)"></span>Cont = continuation (1 ATR beyond first)</span><span><span class="sw" style="background:var(--line)"></span>Neither in 4 hours</span></div><div class="card"><div class="hd"><h3>By level type</h3><span class="sub" id="sws"></span></div><div class="bd flush" id="swt"></div></div>' +
       '<div class="card"><div class="hd"><h3>By session</h3></div><div class="bd flush" id="sws2"></div></div>' +
       '<div class="card"><div class="hd"><h3>How it is measured</h3></div><div class="bd note">A take is the first 1h candle that trades through the level. <b>Swept</b> means that candle closed back inside the level (a stop run); <b>Broke</b> means it closed beyond. From that close, the next 4 hours are checked: <b>Reversal</b> if price reached 1 ATR (the 1h ATR at the time) on the other side of the level first, <b>Continuation</b> if it reached 1 ATR beyond the level first, <b>Neither</b> if it did neither in 4 hours. "Typical move" is the median furthest move in that direction within the 4 hours, in ATR. Levels: previous day and week highs/lows, the Asian range (8 PM to midnight New York) and 1h swing highs/lows (first take within 5 days). These are past frequencies, not a promise; small samples (n under about 50) are noisy.</div></div>';
   },
   update() {
-    const S = LQ.sweeps(); if (!S) return; $('swl').innerHTML = sweepCardHTML(LQ.sweepsNow(R));
+    $('swl').innerHTML = verdictCardHTML(LQ.verdictsNow(R)); const V = LQ.verdicts();
+    if (V) { $('vds').textContent = `${V.n.toLocaleString('en-US')} takes since ${new Date(V.from).toISOString().slice(0, 10)}`;
+      const vr = (n, c) => `<tr><td>${n}</td><td class="r num">${c.n}</td><td class="r num"><b>${pc(c.right)}</b></td><td class="r num">${pc(c.wrong)}</td><td class="r num">${pc(c.flat)}</td><td class="r num"><b>${pc(c.decided)}</b></td></tr>`;
+      $('vdt').innerHTML = `<table class="t"><thead><tr><th>Level · call</th><th class="r">Takes</th><th class="r">Right</th><th class="r">Wrong</th><th class="r">No 1 ATR move</th><th class="r">Right when it moved</th></tr></thead><tbody>${LQ.SWG.flatMap((g, i) => [vr(`${esc(g)} · closed inside → <b>Reversal</b>`, V.cell(e => e.g === i && e.call === 'rev')), vr(`${esc(g)} · closed beyond → <b>Continuation</b>`, V.cell(e => e.g === i && e.call === 'cont'))]).join('')}${SESS.flatMap((s, i) => [vr(`${s} · <b>Reversal</b> calls`, V.cell(e => e.sess === i && e.call === 'rev')), vr(`${s} · <b>Continuation</b> calls`, V.cell(e => e.sess === i && e.call === 'cont'))]).join('')}${vr('<b>All calls</b>', V.all)}</tbody></table>`; }
+    else $('vdt').innerHTML = '<div class="empty">Loading a year of 15m candles…</div>';
+    const S = LQ.sweeps(); if (!S) return;
     $('sws').textContent = `${S.n.toLocaleString('en-US')} takes since ${new Date(S.from).toISOString().slice(0, 10)}`;
     const row = (name, c, cls) => `<tr><td>${name}</td><td class="r num">${c.n}</td><td style="width:34%">${c.n ? oddsBar(c).replace('margin-top:6px', 'margin:0') : '—'}</td><td class="r num">${pc(c.rev)}</td><td class="r num">${pc(c.cont)}</td><td class="r num">${pc(c.none)}</td><td class="r num">${isFinite(c.mRev) ? c.mRev.toFixed(2) : '—'} / ${isFinite(c.mCont) ? c.mCont.toFixed(2) : '—'}</td></tr>`;
     const th = '<thead><tr><th>Level</th><th class="r">Takes</th><th>Outcome</th><th class="r">Reversal</th><th class="r">Continuation</th><th class="r">Neither</th><th class="r">Typical move back / beyond (ATR)</th></tr></thead>';
@@ -352,6 +361,30 @@ P.sweeps = {
     $('sws2').innerHTML = `<table class="t">${th.replace('Level', 'Session')}<tbody>${SESS.flatMap((s, i) => [row(`${s} · <b>swept</b>`, S.cell(e => e.sess === i && e.swept)), row(`${s} · <b>broke</b>`, S.cell(e => e.sess === i && !e.swept))]).join('')}</tbody></table>`;
   },
 };
+
+/* ---------- live verdict card ---------- */
+function verdictCardHTML(list) {
+  const V = LQ.verdicts();
+  const acc = V ? (() => { const a = V.all; return `<p class="note" style="margin:8px 0 0">How often this call was right over the past year (${V.n.toLocaleString('en-US')} takes, judged on 15m candles over 4 hours): <b>right ${pc(a.right)}</b>, wrong ${pc(a.wrong)}, no 1 ATR move ${pc(a.flat)}. When price did move 1 ATR, the call was right <b>${pc(a.decided)}</b>.</p>`; })() : '<p class="note" style="margin:8px 0 0">Loading a year of 15m candles to measure accuracy…</p>';
+  if (!list.length) return `<div class="empty" style="padding:14px 0">No key level taken in the last 4 hours, so no call right now. The call appears as soon as one is taken.</div>${acc}`;
+  return list.map(x => {
+    const l = x.l, up = x.side > 0, rev = x.call === 'rev', col = rev ? 'var(--f-structure)' : 'var(--f-positioning)', p = x.st ? x.st.right : NaN, ago = Math.round((R.T - l.tt) / 60e3);
+    const dir = rev ? (up ? 'down' : 'up') : (up ? 'up' : 'down');
+    const status = x.res ? (x.res === x.call ? '<span class="st live">Target hit ✓</span>' : '<span class="st swept">Invalidated ✗</span>') : x.closed ? '<span class="st taken">Running</span>' : `<span class="st taken">Provisional until ${fNYt(x.closeAt)}</span>`;
+    const prog = (() => { const d = (rev ? (up ? l.p - R.c : R.c - l.p) : (up ? R.c - l.p : l.p - R.c)) / x.a; return x.res ? '' : `Progress: ${d >= 0 ? d.toFixed(2) + ' of 1 ATR toward the target' : Math.abs(d).toFixed(2) + ' ATR against the call'}.`; })();
+    return `<div style="padding:12px 0;border-bottom:1px solid var(--line2)">
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+        <div style="background:${col};color:#fff;border-radius:8px;padding:6px 12px;font-weight:800;letter-spacing:.3px">${rev ? 'REVERSAL' : 'CONTINUATION'} ${dir === 'up' ? '▲' : '▼'} ${isFinite(p) ? pc(p) : ''}</div>
+        <div style="min-width:0"><div><b>${esc(l.kind.replace(/ \(also.*\)/, ''))}</b> <span class="num">${money(l.p)}</span> <span class="faint">taken ${fNYt(l.tt)} New York · ${ago < 60 ? ago + ' min' : (ago / 60).toFixed(1) + ' h'} ago</span></div>
+        <div class="note">${x.closed ? `15m candle closed ${rev ? 'back inside' : 'beyond'} the level` : `15m candle still open; price is ${rev ? 'back inside' : 'beyond'} the level right now`}</div></div>
+        <div style="margin-left:auto">${status}</div></div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:10px">
+        <div class="kpi" style="padding:8px 10px"><div class="l">Target (1 ATR)</div><div class="v num" style="font-size:16px">${money(x.target)}</div></div>
+        <div class="kpi" style="padding:8px 10px"><div class="l">Invalidation</div><div class="v num" style="font-size:16px">${money(x.inval)}</div></div>
+        <div class="kpi" style="padding:8px 10px"><div class="l">Past record</div><div class="v num" style="font-size:16px">${x.st ? `${pc(x.st.right)} right` : '…'}</div><div class="s">${x.st ? `${pc(x.st.wrong)} wrong · n=${x.st.n}${x.st.local ? ` · ${SESS[x.sess]}` : ''}` : 'loading'}</div></div>
+      </div><div class="note" style="margin-top:6px">${prog}</div></div>`;
+  }).join('') + acc;
+}
 
 /* ---------- routing and loop ---------- */
 function route() {
@@ -438,7 +471,7 @@ if (OA) $('oastat').textContent = 'On'; setInterval(oaTick, 5000);
 
 
 LQ.boot(f => { const b = $('lbar'); if (b) b.style.width = Math.round(f * 100) + '%'; }).then(() => {
-  recompute(); header(); route(); openWS(); calText();
+  recompute(); header(); route(); openWS(); calText(); LQ.loadF15(() => update());
   setInterval(update, 5000);
   setInterval(() => LQ.refresh().catch(() => { $('live').innerHTML = '<span class="dot" style="background:#f06464"></span>Reconnecting'; }), 30e3);
   setInterval(() => LQ.spot(), 60e3);

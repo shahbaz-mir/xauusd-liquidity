@@ -78,7 +78,7 @@ function takenAfter(S, p, side, t0) { const B = S.bars; for (let i = Math.max(0,
 /* ---------- state ---------- */
 const raw = {}, S = {}; let spotOff = 0, spotOk = false, flows = null, flowsSrc = '', offVer = 0;
 const shift = bars => bars.map(b => ({ ...b, o: b.o + spotOff, h: b.h + spotOff, l: b.l + spotOff, c: b.c + spotOff }));
-function rebuild() { S.h1 = series(shift(raw.h1), H); S.m15 = series(shift(raw.m15), M15); S.m5 = series(shift(raw.m5), M5); S.m1 = series(shift(raw.m1 || []), 60e3); }
+function rebuild() { S.h1 = series(shift(raw.h1), H); S.m15 = series(shift(raw.m15), M15); S.m5 = series(shift(raw.m5), M5); S.m1 = series(shift(raw.m1 || []), 60e3); if (raw.f15) F15 = series(shift(raw.f15), M15); }
 async function spot() { // only for the PAXG fallback: shift PAXG onto spot with a fresh spot quote
   if (SRC === 'xau') { spotOk = true; return; } // in XAU mode spotOff is only the user's broker calibration
   const src = [async () => +(await (await fetch(FAPI + 'premiumIndex?symbol=XAUUSDT')).json()).indexPrice,
@@ -385,6 +385,56 @@ function sweepsNow(R) {
   const seen = new Set(); return out.sort((x, y) => y.l.tt - x.l.tt).filter(x => { const k = x.g + ':' + x.l.p.toFixed(1); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 4);
 }
 
+/* ---------- live verdict: reversal or continuation, decided at the close of the 15m candle that took the level ---------- */
+// Fixed rule, no fitting: 15m candle closed back inside the level -> REVERSAL, closed beyond -> CONTINUATION.
+// Its probability and accuracy come from every take of the past year, judged on 15m candles over the next 4 hours
+// (target: 1 ATR of the 1h chart, measured from the level).
+let VD = null, F15 = null, f15Loading = false;
+async function loadF15(onDone) {
+  if (f15Loading || F15) return; f15Loading = true;
+  try {
+    const ixk = async end => SRC === 'xau' ? (await fj(`indexPriceKlines?pair=XAUUSDT&interval=15m&limit=1000` + (end ? `&endTime=${end}` : ''))).map(a => ({ t: +a[0], o: +a[1], h: +a[2], l: +a[3], c: +a[4], v: 0, tb: 0 })) : kl('PAXGUSDT', '15m', 1000, end);
+    let out = [], end; const from = Date.now() - 366 * D;
+    for (let i = 0; i < 40; i++) { const b = await ixk(end); if (!b.length) break; out = b.concat(out.filter(x => x.t > b.at(-1).t)); end = b[0].t - 1; if (b[0].t < from || b.length < 1000) break; }
+    raw.f15 = out; F15 = series(shift(out), M15); verdictStats(); onDone && onDone();
+  } catch (e) { console.error('15m history', e); } finally { f15Loading = false; }
+}
+function verdictStats() {
+  if (!F15) return null; const G = S.h1, B = F15.bars, ev = [];
+  const firstTake = (p, side, t0, t1) => { for (let i = Math.max(0, firstAt(F15, t0)); i >= 0 && i < B.length - 1 && B[i].t < t1; i++) if (side > 0 ? B[i].h > p : B[i].l < p) return i; return -1; };
+  const push = (g, p, side, i) => { if (i < 1) return; const hj = lastClosed(G, B[i].t); const a = G.atr[hj]; if (!(a > 0)) return; const r = sweepOutcome(F15, p, side, i, a, 16); if (!r) return;
+    const swept = side > 0 ? B[i].c < p : B[i].c > p; ev.push({ g, side, swept, call: swept ? 'rev' : 'cont', sess: sessOf(B[i].t), t: B[i].t, ...r }); };
+  const k0 = tradeDay(Math.max(B[0].t + 8 * D, G.bars[30 * 24].t)), k1 = tradeDay(Date.now());
+  for (let k = k0; k <= k1; k = addD(k, 1)) {
+    if (wd(k) === 0 || wd(k) === 6) continue; const pk = prevTD(k), so = at(addD(k, -1), 18), eod = at(k, 17);
+    const pd = agg(G, at(addD(pk, -1), 18), at(pk, 17)); if (pd) { push(0, pd.h, 1, firstTake(pd.h, 1, so, eod)); push(0, pd.l, -1, firstTake(pd.l, -1, so, eod)); }
+    const as = agg(G, at(addD(k, -1), 20), at(k, 0)); if (as) { push(2, as.h, 1, firstTake(as.h, 1, at(k, 0), eod)); push(2, as.l, -1, firstTake(as.l, -1, at(k, 0), eod)); }
+    if (wd(k) === 1) { const pw = agg(G, at(addD(k, -8), 18), at(addD(k, -3), 17)); if (pw) { const we = at(addD(k, 4), 17); push(1, pw.h, 1, firstTake(pw.h, 1, so, we)); push(1, pw.l, -1, firstTake(pw.l, -1, so, we)); } }
+  }
+  const GB = G.bars, L = 2; for (let j = Math.max(L, firstAt(G, B[0].t + D)); j > 0 && j < GB.length - L - 1; j++) for (const side of [1, -1]) {
+    let ok = true; for (let q = 1; q <= L; q++) { if (side > 0 ? !(GB[j].h > GB[j - q].h && GB[j].h >= GB[j + q].h) : !(GB[j].l < GB[j - q].l && GB[j].l <= GB[j + q].l)) { ok = false; break; } }
+    if (!ok) continue; const p = side > 0 ? GB[j].h : GB[j].l; push(3, p, side, firstTake(p, side, GB[j + L].t + H, GB[j].t + 5 * D));
+  }
+  // accuracy of the call: right = outcome matches the call, wrong = the opposite happened, flat = neither in 4 hours
+  const cell = f => { const x = ev.filter(f), n = x.length, r = x.filter(e => e.o === e.call).length, w = x.filter(e => e.o !== e.call && e.o !== 'none').length;
+    return { n, right: n ? r / n : NaN, wrong: n ? w / n : NaN, flat: n ? (n - r - w) / n : NaN, decided: r + w ? r / (r + w) : NaN }; };
+  VD = { n: ev.length, from: ev.length ? Math.min(...ev.map(e => e.t)) : null, cell, ev, all: cell(() => true) };
+  return VD;
+}
+function verdictsNow(R) {
+  const G = S.h1, F = S.m15, now = R.T, out = [];
+  for (const l of R.levels) {
+    const g = sweepGroup(l); if (g < 0 || !l.tt || now - l.tt > 4 * H || l.status === 'live') continue;
+    const side = l.side, i = firstAt(F, Math.floor(l.tt / M15) * M15); if (i < 0) continue; const b = F.bars[i], closed = b.t + M15 <= now;
+    const inside = closed ? (side > 0 ? b.c < l.p : b.c > l.p) : (side > 0 ? R.c < l.p : R.c > l.p), call = inside ? 'rev' : 'cont';
+    const sess = sessOf(l.tt), a = G.atr[lastClosed(G, l.tt)] || R.a;
+    let st = null; if (VD) { const c = VD.cell(e => e.g === g && e.call === call && e.sess === sess); st = c.n >= 30 ? { ...c, local: true } : { ...VD.cell(e => e.g === g && e.call === call), local: false }; }
+    const after = agg(S.m5, l.tt, Infinity), res = after ? (side > 0 ? (after.l <= l.p - a ? 'rev' : after.h >= l.p + a ? 'cont' : null) : (after.h >= l.p + a ? 'rev' : after.l <= l.p - a ? 'cont' : null)) : null;
+    out.push({ l, g, side, call, closed, closeAt: b.t + M15, sess, a, st, res, target: call === 'rev' ? l.p - side * a : l.p + side * a, inval: call === 'rev' ? l.p + side * a : l.p - side * a });
+  }
+  const seen = new Set(); return out.sort((x, y) => y.l.tt - x.l.tt).filter(x => { const k = x.g + ':' + x.l.p.toFixed(1); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 4);
+}
+
 /* ---------- confluence: levels several maps agree on ---------- */
 function confluence(R, band = .15) {
   const src = R.levels.filter(l => l.live && l.datr <= 3).sort((x, y) => x.p - y.p), zs = [];
@@ -399,5 +449,5 @@ function cot() {
   return R.map((r, i) => { const net = r.mmL - r.mmS, w = R.slice(Math.max(0, i - 155), i + 1).map(x => x.mmL - x.mmS); return { ...r, net, ch: i ? net - (R[i - 1].mmL - R[i - 1].mmS) : null, pct: w.filter(x => x <= net).length / w.length }; });
 }
 
-window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, offVer: () => offVer, sweepStats, sweeps: () => SW, sweepsNow, SWG, src: () => SRC, setUserOff, userOff: () => SRC === 'xau' ? spotOff : 0, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
+window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, offVer: () => offVer, loadF15, verdicts: () => VD, verdictsNow, sweepStats, sweeps: () => SW, sweepsNow, SWG, src: () => SRC, setUserOff, userOff: () => SRC === 'xau' ? spotOff : 0, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
 })();
