@@ -49,23 +49,24 @@ class LChart {
     if (o.zones) { // confluence mode
       o.zones.forEach(z => { if (Math.abs(z.p - R.c) > lim) return; items.push({ p: z.p, lo: z.lo === z.hi ? null : z.lo, hi: z.lo === z.hi ? null : z.hi, w: z.weight, col: css('--accent'), txt: [...new Set(z.items.slice().sort((a, b) => b.w - a.w).map(l => l.short))].slice(0, 3).join(' · '), sub: z.score > 1 ? `${z.score} maps` : '', fam: null, solid: z.score >= 3 }); });
     } else {
-      R.levels.forEach(l => { if (!o.maps.has(l.map) || (!l.live && !o.taken) || Math.abs(l.p - R.c) > lim) return; items.push({ p: l.p, lo: l.lo, hi: l.hi, w: l.w, col: mapColor(l.map), txt: l.short, fam: MAP[l.map].fam, dim: !l.live, solid: l.w >= 1.5 }); });
+      R.levels.forEach(l => { if (!o.maps.has(l.map) || (!l.live && !o.taken) || Math.abs(l.p - R.c) > (l.map === 'ob' ? 2 * lim : lim)) return; items.push({ p: l.p, lo: l.lo, hi: l.hi, w: l.w, col: mapColor(l.map), txt: l.short, fam: MAP[l.map].fam, dim: !l.live, ob: l.map === 'ob', solid: l.w >= 1.5 }); });
     }
+    { const tk = items.filter(it => it.dim).sort((x, y) => Math.abs(x.p - R.c) - Math.abs(y.p - R.c)); tk.slice(8).forEach(it => items.splice(items.indexOf(it), 1)); } // only the 8 nearest taken levels
     if (!o.zones || o.showCalls) { for (const v of LQ.verdictsNow(R).slice(0, 2)) { if (v.res) continue; items.push({ p: v.target, w: 3, col: v.call === 'rev' ? css('--f-structure') : css('--f-positioning'), txt: `${v.call === 'rev' ? 'Reversal' : 'Continuation'} target`, solid: false }); } }
     // OB+: liquidity sitting inside an untouched order block is merged into the block's label
     const OBs = R.levels.filter(l => l.map === 'ob' && l.live && l.lo != null), pad = .03 * R.a, inOB = p => OBs.find(b => p >= b.lo - pad && p <= b.hi + pad);
     if (o.zones) items.forEach(it => { if (it.lo == null ? inOB(it.p) : OBs.some(b => b.lo <= it.hi + pad && b.hi >= it.lo - pad)) { it.txt = 'OB+ · ' + it.txt; it.obp = true; } });
-    else for (const ob of items.filter(it => it.lo != null && it.txt && / OB$/.test(it.txt))) {
-      const inside = items.filter(it => it !== ob && !it.merged && !(it.lo != null && / OB$/.test(it.txt || '')) && it.p >= ob.lo - pad && it.p <= ob.hi + pad && it.txt && !/target$/.test(it.txt));
+    else for (const ob of items.filter(it => it.ob)) {
+      const inside = items.filter(it => it !== ob && !it.merged && !it.ob && it.p >= ob.lo - pad && it.p <= ob.hi + pad && it.txt && !/target$/.test(it.txt));
       if (!inside.length) continue; inside.forEach(it => it.merged = true); const names = [...new Set(inside.map(it => it.txt))];
       ob.txt = `OB+ · ${ob.txt} · ${names.slice(0, 3).join(' · ')}${names.length > 3 ? ` +${names.length - 3}` : ''}`; ob.obp = true; ob.w += inside.reduce((t, x) => t + x.w, 0); ob.solid = true;
     }
     // one label for levels within 0.06 ATR of each other
     items.sort((x, y) => x.p - y.p); const groups = [];
-    for (const it of items.filter(x => !x.merged)) { const g = groups.at(-1); if (g && it.p - g.p0 <= .06 * R.a && !it.lo && !g.lo) { g.list.push(it); g.p = (g.p * (g.list.length - 1) + it.p) / g.list.length; } else groups.push({ p0: it.p, p: it.p, lo: it.lo, hi: it.hi, list: [it] }); }
-    groups.forEach(g => { g.w = g.list.reduce((t, x) => t + x.w, 0); g.obp = g.list.some(x => x.obp); g.dim = g.list.every(x => x.dim); g.col = g.list.slice().sort((x, y) => y.w - x.w)[0].col; });
+    for (const it of items.filter(x => !x.merged)) { const g = groups.at(-1); if (g && it.p - g.p0 <= .06 * R.a && !it.lo && !g.lo && !!it.dim === !!g.list[0].dim) { g.list.push(it); g.p = (g.p * (g.list.length - 1) + it.p) / g.list.length; } else groups.push({ p0: it.p, p: it.p, lo: it.lo, hi: it.hi, list: [it] }); }
+    groups.forEach(g => { g.w = g.list.reduce((t, x) => t + x.w, 0); g.obp = g.list.some(x => x.obp); g.dim = g.list.every(x => x.dim); g.col = g.dim ? css('--ink3') : g.list.slice().sort((x, y) => y.w - x.w)[0].col; if (g.dim) g.w *= .3; });
     try { const tf = { '1m': 60e3, '5m': LQ.M5, '15m': LQ.M15, '1h': LQ.H }[this.opt.tf]; this.cs.setMarkers(LQ.verdictsNow(R).slice(0, 3).map(v => ({ time: nyTime(Math.floor(v.l.tt / tf) * tf), position: v.side > 0 ? 'aboveBar' : 'belowBar', color: v.call === 'rev' ? css('--f-structure') : css('--f-positioning'), shape: v.call === 'rev' ? (v.side > 0 ? 'arrowDown' : 'arrowUp') : (v.side > 0 ? 'arrowUp' : 'arrowDown'), text: `${v.call === 'rev' ? 'Rev' : 'Cont'}${v.fr ? ' ' + pc(v.fr.p) : ''}` })).sort((p, q) => p.time - q.time)); } catch (e) { console.error(e); }
-    for (const it of items) this.lines.push(this.cs.createPriceLine({ price: it.p, color: it.col + (it.dim ? '55' : it.solid ? 'bb' : '77'), lineWidth: it.w >= 2 ? 2 : 1, lineStyle: it.solid ? 0 : 2, axisLabelVisible: false, title: '' }));
+    for (const it of items) this.lines.push(it.dim ? this.cs.createPriceLine({ price: it.p, color: css('--ink3') + '66', lineWidth: 1, lineStyle: 1, axisLabelVisible: false, title: '' }) : this.cs.createPriceLine({ price: it.p, color: it.col + (it.solid ? 'ff' : 'cc'), lineWidth: it.w >= 2 || it.solid ? 2 : 1, lineStyle: it.solid ? 0 : 2, axisLabelVisible: false, title: '' }));
     this.groups = groups; this.sig = '';
   }
   layout() {
@@ -77,17 +78,17 @@ class LChart {
     let html = '';
     const vis = this.groups.map(g => ({ g, y: this.cs.priceToCoordinate(g.p) })).filter(x => x.y != null && x.y > 6 && x.y < th - 6);
     // zones
-    for (const { g } of vis) if (g.lo != null) { const a = this.cs.priceToCoordinate(g.hi), b = this.cs.priceToCoordinate(g.lo); if (a == null || b == null) continue; html += `<div class="zone" style="top:${Math.min(a, b)}px;height:${Math.max(2, Math.abs(b - a))}px;width:${pw}px;background:${g.col}1f;border-color:${g.col}55"></div>`; }
+    for (const { g } of vis) if (g.lo != null) { const a = this.cs.priceToCoordinate(g.hi), b = this.cs.priceToCoordinate(g.lo); if (a == null || b == null) continue; html += `<div class="zone" style="top:${Math.min(a, b)}px;height:${Math.max(2, Math.abs(b - a))}px;width:${pw}px;background:${g.col}${g.dim ? '10' : '26'};border-color:${g.col}${g.dim ? '33' : '88'}"></div>`; }
     // labels: keep the strongest that fit, then push apart so none overlap
     const GAP = 19, cap = Math.max(4, Math.floor((th - 10) / GAP));
-    let L = vis.length > cap ? vis.slice().sort((a, b) => b.g.w - a.g.w).slice(0, cap) : vis.slice();
+    let L = vis.filter(x => !x.g.dim).concat(vis.filter(x => x.g.dim).sort((a, b) => Math.abs(a.g.p - R.c) - Math.abs(b.g.p - R.c)).slice(0, 4)); if (L.length > cap) L = L.sort((a, b) => b.g.w - a.g.w).slice(0, cap);
     L.sort((a, b) => a.y - b.y); L.forEach((x, i) => { x.ly = i ? Math.max(x.y, L[i - 1].ly + GAP) : Math.max(x.y, 9); });
     if (L.length && L.at(-1).ly > th - 9) { L.at(-1).ly = th - 9; for (let i = L.length - 2; i >= 0; i--) L[i].ly = Math.min(L[i].ly, L[i + 1].ly - GAP); }
     for (const x of L) {
       const g = x.g, names = [...new Set(g.list.map(i => i.txt))], txt = g.obp && names.length === 1 ? names[0] : names.length > 3 ? names.slice(0, 3).join(' · ') + ` +${names.length - 3}` : names.join(' · ');
       const sub = g.list[0].sub ? `<span class="pp">${esc(g.list[0].sub)}</span>` : '';
       if (Math.abs(x.ly - x.y) > 2) html += `<div class="lead" style="top:${x.y}px;right:0;width:6px;background:${g.col}"></div>`;
-      html += `<div class="lab${g.dim ? ' dim' : ''}${g.obp ? ' obp' : ''}" style="top:${x.ly}px;right:8px"><span class="sw" style="background:${g.col}"></span>${esc(txt)}${sub}<span class="pp">${money(g.p)}</span></div>`;
+      html += `<div class="lab${g.dim ? ' dim' : ' hot'}${g.obp ? ' obp' : ''}" style="top:${x.ly}px;right:8px${g.dim ? '' : `;border-left:3px solid ${g.col}`}"><span class="sw" style="background:${g.col}"></span>${esc(txt)}${sub}<span class="pp">${money(g.p)}</span></div>`;
     }
     this.ov.innerHTML = html;
   }
@@ -96,7 +97,7 @@ class LChart {
 
 /* ---------- shared bits ---------- */
 function sidebar() {
-  const cnt = id => R ? R.levels.filter(l => l.map === id && l.live && l.datr <= 3).length : '';
+  const cnt = id => R ? R.levels.filter(l => l.map === id && l.live && l.datr <= (id === 'ob' ? 6 : 3)).length : '';
   const on = h => location.hash === h || (h === '#/' && (location.hash === '' || location.hash === '#')) ? ' class="on"' : '';
   const fams = [['structure', 'Structure'], ['imbalance', 'Imbalance'], ['volume', 'Volume & flow'], ['reference', 'Reference levels'], ['positioning', 'Positioning']];
   $('side').innerHTML = `<div class="grp"><h4>Dashboard</h4><a href="#/"${on('#/')}>Overview</a><a href="#/chart"${on('#/chart')}>Liquidity chart</a><a href="#/sweeps"${on('#/sweeps')}>After the sweep</a><a href="#/confluence"${on('#/confluence')}>Confluence zones<span class="cnt">${Z ? Z.filter(z => z.score >= 2).length : ''}</span></a></div>` +
@@ -167,13 +168,13 @@ P.overview = {
 P.chart = {
   mount(m) {
     let st = JSON.parse(localStorage.getItem('lq-maps') || 'null') || ['pools', 'swings', 'ob', 'fvg', 'gaps', 'vp']; if (!localStorage.getItem('lq-ob')) { if (!st.includes('ob')) st = st.concat('ob'); localStorage.setItem('lq-ob', '1'); }
-    this.maps = new Set(st); this.taken = false;
+    this.maps = new Set(st); this.taken = true;
     m.innerHTML = ptitle('Liquidity chart', 'Switch maps on and off. Labels never overlap: nearby levels share one label, and when space runs out only the strongest are named.') +
-      `<div class="card"><div class="hd"><h3>XAU/USD</h3><span class="sub" id="csub"></span><span class="right">${seg('ctf', [['1m', '1m'], ['5m', '5m'], ['15m', '15m'], ['1h', '1h']], '15m')}<div class="seg"><button id="tk">Show taken</button></div><div class="seg"><button id="allm">All</button><button id="nonem">None</button></div></span></div>` +
+      `<div class="card"><div class="hd"><h3>XAU/USD</h3><span class="sub" id="csub"></span><span class="right">${seg('ctf', [['1m', '1m'], ['5m', '5m'], ['15m', '15m'], ['1h', '1h']], '15m')}<div class="seg"><button id="tk" class="on">Show taken</button></div><div class="seg"><button id="allm">All</button><button id="nonem">None</button></div></span></div>` +
       `<div class="chipsel" id="cm">${MAPS.map(x => `<label class="${this.maps.has(x.id) ? 'on' : ''}" data-id="${x.id}">${sw(x.id)}${esc(x.name)}</label>`).join('')}</div><div class="chartbox" id="cc"></div>` +
       `<div class="legend"><span><span class="sw" style="background:var(--f-structure)"></span>Structure</span><span><span class="sw" style="background:var(--f-imbalance)"></span>Imbalance</span><span><span class="sw" style="background:var(--f-volume)"></span>Volume & flow</span><span><span class="sw" style="background:var(--f-reference)"></span>Reference</span><span><span class="sw" style="background:var(--f-positioning)"></span>Positioning</span><span>Solid line = stronger level, dashed = minor, shaded = zone</span></div></div>` +
       '<div class="card"><div class="hd"><h3>Levels shown</h3><span class="sub">within 3 ATR of price</span></div><div class="bd flush" id="ct"></div></div>';
-    this.ch = new LChart($('cc'), { tf: '15m', maps: this.maps });
+    this.ch = new LChart($('cc'), { tf: '15m', maps: this.maps, taken: this.taken });
     const save = () => { localStorage.setItem('lq-maps', JSON.stringify([...this.maps])); this.update(); };
     $('cm').addEventListener('click', e => { const l = e.target.closest('label'); if (!l) return; e.preventDefault(); const id = l.dataset.id; this.maps.has(id) ? this.maps.delete(id) : this.maps.add(id); l.classList.toggle('on', this.maps.has(id)); save(); });
     $('allm').onclick = () => { MAPS.forEach(x => this.maps.add(x.id)); $('cm').querySelectorAll('label').forEach(l => l.classList.add('on')); save(); };
@@ -216,7 +217,7 @@ P.maps = {
 };
 P.map = {
   mount(m, id) {
-    const M = MAP[id]; if (!M) { location.hash = '#/maps'; return; } this.id = id; this.taken = false;
+    const M = MAP[id]; if (!M) { location.hash = '#/maps'; return; } this.id = id; this.taken = true;
     const side = ['vp', 'delta', 'liq', 'options', 'retail'].includes(id);
     m.innerHTML = ptitle(`${sw(id).replace('class="sw"', 'class="sw" style="width:14px;height:14px;display:inline-block;margin-right:10px;vertical-align:2px;background:var(--f-' + M.fam + ')"')}${esc(M.name)}`, esc(M.desc)) + '<div class="kpis" id="mk" style="grid-template-columns:repeat(4,minmax(0,1fr))"></div>' +
       `<div class="card"><div class="hd"><h3>${esc(M.name)} on the chart</h3><span class="right">${seg('mtf', [['1m', '1m'], ['5m', '5m'], ['15m', '15m'], ['1h', '1h']], id === 'fvg' || id === 'gaps' || id === 'pivots' ? '1h' : '15m')}<div class="seg"><button id="mtk"${this.taken ? ' class="on"' : ''}>Show taken</button></div></span></div><div class="${side ? 'two' : ''}"><div class="chartbox" id="mcc"></div>${side ? '<div class="aside" id="mside"></div>' : ''}</div></div>` +

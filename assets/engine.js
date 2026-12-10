@@ -246,10 +246,16 @@ function compute(T = Date.now()) {
   // FVGs
   for (const [tf, Sr, from] of [['1h', G, T - 10 * D], ['15m', F, T - 3 * D]]) fvgOf(Sr, from).forEach(g => add('fvg', { kind: `${tf} ${g.d > 0 ? 'bullish' : 'bearish'} FVG`, short: `${tf} ${g.d > 0 ? 'Bull' : 'Bear'} FVG`, p: g.ce, lo: g.lo, hi: g.hi, tf, t: g.t, status: 'live', part: g.part, w: tf === '1h' ? 1.5 : 1, dir: g.d }));
 
-  // order blocks: untouched since the break of structure that confirmed them
-  for (const [tf, Sr, from] of [['1h', G, T - 10 * D], ['15m', F, T - 3 * D]]) for (const o of obsOf(Sr, from)) {
-    let touched = false; for (let q = o.k + 1; q < Sr.bars.length; q++) if (o.d > 0 ? Sr.bars[q].l <= o.hi : Sr.bars[q].h >= o.lo) { touched = true; break; } if (touched || Math.abs((o.lo + o.hi) / 2 - c) > 3 * a) continue;
-    add('ob', { kind: `${tf} ${o.d > 0 ? 'bullish' : 'bearish'} order block${o.sweep ? ' (swept liquidity)' : ''}`, short: `${tf} ${o.d > 0 ? 'Bull' : 'Bear'} OB`, p: (o.lo + o.hi) / 2, lo: o.lo, hi: o.hi, tf, t: o.t, status: 'live', w: tf === '1h' ? 1.5 : 1, dir: o.d });
+  // order blocks: valid until a candle closes through the far edge; first touch marks them "tested"
+  { const obL = [];
+    for (const [tf, Sr, from] of [['1h', G, T - 20 * D], ['15m', F, T - 5 * D]]) for (const o of obsOf(Sr, from)) {
+      let tested = false, dead = false; for (let q = o.k + 1; q < Sr.bars.length; q++) { const b = Sr.bars[q]; if (o.d > 0 ? b.c < o.lo : b.c > o.hi) { dead = true; break; } if (o.d > 0 ? b.l <= o.hi : b.h >= o.lo) tested = true; }
+      const mid = (o.lo + o.hi) / 2; if (dead || o.hi - o.lo > 1.2 * a || Math.abs(mid - c) > 6 * a) continue;
+      obL.push({ o, tf, Sr, tested, mid }); }
+    // per timeframe and side: the 3 nearest
+    const keep = new Set(); for (const tf of ['1h', '15m']) for (const d of [1, -1]) obL.filter(x => x.tf === tf && x.o.d === d).sort((x, y) => Math.abs(x.mid - c) - Math.abs(y.mid - c)).slice(0, 3).forEach(x => keep.add(x));
+    for (const { o, tf, tested, mid } of keep) {
+      add('ob', { kind: `${tf} ${o.d > 0 ? 'bullish' : 'bearish'} order block${o.sweep ? ' (swept liquidity)' : ''}${tested ? ', tested once and still holding' : ', fresh (not touched yet)'}`, short: `${tf} ${o.d > 0 ? 'Bull' : 'Bear'} OB${tested ? ' (tested)' : ''}`, p: mid, lo: o.lo, hi: o.hi, tf, t: o.t, status: 'live', tested, w: (tf === '1h' ? 1.5 : 1) * (tested ? .7 : 1), dir: o.d }); }
   }
 
   // opening gaps
