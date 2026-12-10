@@ -157,7 +157,7 @@ P.overview = {
 };
 P.chart = {
   mount(m) {
-    const st = JSON.parse(localStorage.getItem('lq-maps') || 'null') || ['pools', 'swings', 'fvg', 'gaps', 'vp'];
+    let st = JSON.parse(localStorage.getItem('lq-maps') || 'null') || ['pools', 'swings', 'ob', 'fvg', 'gaps', 'vp']; if (!localStorage.getItem('lq-ob')) { if (!st.includes('ob')) st = st.concat('ob'); localStorage.setItem('lq-ob', '1'); }
     this.maps = new Set(st); this.taken = false;
     m.innerHTML = ptitle('Liquidity chart', 'Switch maps on and off. Labels never overlap: nearby levels share one label, and when space runs out only the strongest are named.') +
       `<div class="card"><div class="hd"><h3>XAU/USD</h3><span class="sub" id="csub"></span><span class="right">${seg('ctf', [['1m', '1m'], ['5m', '5m'], ['15m', '15m'], ['1h', '1h']], '15m')}<div class="seg"><button id="tk">Show taken</button></div><div class="seg"><button id="allm">All</button><button id="nonem">None</button></div></span></div>` +
@@ -182,8 +182,9 @@ P.chart = {
 P.confluence = {
   mount(m) {
     this.band = .15;
-    m.innerHTML = ptitle('Confluence zones', 'Every untaken level from all 13 maps, grouped where they sit close together. The more different maps agree on a price, the more orders are likely resting there.') +
+    m.innerHTML = ptitle('Confluence zones', 'Every untaken level from all 14 maps, grouped where they sit close together. The more different maps agree on a price, the more orders are likely resting there.') +
       `<div class="card"><div class="hd"><h3>Zones on the chart</h3><span class="sub">2 or more maps agreeing</span><span class="right">${seg('zb', [['.1', 'Tight'], ['.15', 'Normal'], ['.25', 'Wide']], '.15')}${seg('ztf', [['1m', '1m'], ['5m', '5m'], ['15m', '15m'], ['1h', '1h']], '15m')}</span></div><div class="chartbox" id="zc"></div></div>` +
+      '<div class="card"><div class="hd"><h3>Strategy test: order block + confluence zone</h3><span class="sub" id="obsub"></span></div><div class="bd note" id="obn"></div><div class="bd flush" id="obt"></div></div>' +
       '<div class="card"><div class="hd"><h3>Backtest: zone break + 1m structure shift</h3><span class="sub" id="zbsub"></span></div><div class="bd note" id="zbn"></div><div class="bd flush" id="zbt"></div></div>' +
       '<div class="card"><div class="hd"><h3>All zones</h3><span class="sub" id="zsub"></span></div><div class="bd flush" id="zt"></div></div>';
     this.ch = new LChart($('zc'), { tf: '15m', zones: [] });
@@ -192,13 +193,13 @@ P.confluence = {
   update() {
     const zs = LQ.confluence(R, this.band).filter(z => z.score >= 2);
     this.ch.opt.zones = zs; this.ch.levels(R); this.ch.live();
-    zoneBacktestHTML();
+    zoneBacktestHTML(); obStrategyHTML();
     $('zsub').textContent = `${zs.length} zones within 3 ATR · band ${this.band} ATR ($${money(this.band * R.a)})`;
     $('zt').innerHTML = zs.length ? `<table class="t"><thead><tr><th>Side</th><th class="r">Price</th><th class="r">Range</th><th>Maps agreeing</th><th class="r">Score</th><th class="r">Distance</th><th class="r">Hit in 1h</th><th class="r">Hit in 4h</th></tr></thead><tbody>${zs.sort((a, b) => b.p - a.p).map(z => `<tr><td class="${z.pos > 0 ? 'up' : 'dn'}"><b>${z.pos > 0 ? '▲ Buy-side' : '▼ Sell-side'}</b></td><td class="r num"><b>${money(z.p)}</b></td><td class="r num faint">${money(z.lo)}–${money(z.hi)}</td><td style="white-space:normal">${chipsFor(z, 8)}</td><td class="r num"><b>${z.score}</b> <span class="faint">/ ${z.items.length} levels</span></td><td class="r num">$${money(Math.abs(z.p - R.c))} <span class="faint">${z.datr.toFixed(2)} ATR</span></td><td class="r num">${pc(z.ch1)}</td><td class="r num">${pc(z.ch4)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No zones where two maps agree right now.</div>';
   },
 };
 P.maps = {
-  mount(m) { m.innerHTML = ptitle('All liquidity maps', '13 ways traders map gold liquidity. Open one to see it alone on the chart with every level and its odds.') + '<div class="card"><div class="bd flush"><div class="mapcards" id="mc"></div></div></div>'; },
+  mount(m) { m.innerHTML = ptitle('All liquidity maps', '14 ways traders map gold liquidity. Open one to see it alone on the chart with every level and its odds.') + '<div class="card"><div class="bd flush"><div class="mapcards" id="mc"></div></div></div>'; },
   update() {
     $('mc').innerHTML = MAPS.map(m => { const L = R.levels.filter(l => l.map === m.id && l.live), a = L.filter(l => l.pos > 0).sort((x, y) => x.p - y.p)[0], b = L.filter(l => l.pos < 0).sort((x, y) => y.p - x.p)[0];
       return `<a class="mapcard" href="#/map/${m.id}"><div class="n">${sw(m.id)}${esc(m.name)}</div><div class="note" style="margin-top:6px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden">${esc(m.desc)}</div><div class="x"><span class="up">▲ ${a ? money(a.p) : '—'}</span><span class="dn">▼ ${b ? money(b.p) : '—'}</span><span>${L.length} untaken</span></div></a>`; }).join('');
@@ -303,7 +304,7 @@ P.hours = {
 P.about = {
   mount(m) {
     m.innerHTML = ptitle('How it works', 'What each map is, where the data comes from and how the odds are measured.') +
-      `<div class="card"><div class="hd"><h3>The 13 maps</h3></div><div class="bd flush"><table class="t"><tbody>${MAPS.map(x => `<tr><td style="white-space:nowrap;vertical-align:top"><a href="#/map/${x.id}" style="color:var(--ink);display:inline-flex;gap:8px;align-items:center;font-weight:600">${sw(x.id)}${esc(x.name)}</a></td><td class="note">${esc(x.desc)}</td></tr>`).join('')}</tbody></table></div></div>` +
+      `<div class="card"><div class="hd"><h3>The 14 maps</h3></div><div class="bd flush"><table class="t"><tbody>${MAPS.map(x => `<tr><td style="white-space:nowrap;vertical-align:top"><a href="#/map/${x.id}" style="color:var(--ink);display:inline-flex;gap:8px;align-items:center;font-weight:600">${sw(x.id)}${esc(x.name)}</a></td><td class="note">${esc(x.desc)}</td></tr>`).join('')}</tbody></table></div></div>` +
       `<div class="card"><div class="hd"><h3>Data and odds</h3></div><div class="bd note"><p><b>Prices.</b> Candles are the Binance XAUUSDT index price, a composite of spot gold quotes, so they follow XAU/USD spot (1h for a year, 15m for about 10 days, 5m for about 3 days). Volume and buy/sell delta come from the XAUUSDT perpetual. The live price updates every second. Spot quotes differ by a dollar or two between brokers, so expect small differences against your broker's chart. If that feed is blocked on your network, the site falls back to PAXG/USDT shifted to spot.</p><p><b>"Hit in 1h / 4h".</b> For every hour of the past year, the site measured how far price travelled above and below the hour's close during the next 1 and 4 hours, in units of the 1h ATR, separately for Asia, London, New York AM and New York PM. A level's chance is the share of past hours in the current session where price travelled at least that far. It is a base rate by distance, the same for every map, so compare it with how many maps agree on the level.</p><p><b>Positioning.</b> A GitHub Action runs every hour on weekdays (<code>scripts/flows.cjs</code>) and saves CFTC Commitments of Traders for COMEX gold, the GLD option chain (CBOE, or Tradier with a <code>TRADIER_TOKEN</code> secret) and the Myfxbook community outlook (with <code>MYFXBOOK_EMAIL</code> / <code>MYFXBOOK_PASSWORD</code> secrets) to <code>data/flows.json</code>.</p><p><b>Confluence.</b> Untaken levels from every map within 0.15 ATR of each other are merged. The score is how many different maps put a level there.</p><p>Statistics and indicator levels only. Not financial advice.</p></div></div>`;
   },
   update() {},
@@ -425,6 +426,14 @@ function zoneCardHTML(list) {
         <div class="kpi" style="padding:8px 10px"><div class="l">Past record</div><div class="v num" style="font-size:16px">${isFinite(p) ? pc(p) + ' won' : '…'}</div><div class="s">${x.st ? `${LQ.ZB[x.st.b]} · ${x.call === 'rev' ? 'reversal' : 'continuation'} · n=${x.st.all.w + x.st.all.l} · 50% = coin flip` : 'loading 1m history'}</div></div>
       </div></div>`;
   }).join('') + (Z ? `<p class="note" style="margin:8px 0 0">Over the last ${Z.days} trading days, zone break + 1m shift signals won <b>${pc(Z.all.all.p)}</b> (${Z.all.all.w + Z.all.all.l} decided trades, 1 ATR target vs 1 ATR stop from the entry). A small sample: treat it as context, not a sure entry.</p>` : '');
+}
+function obStrategyHTML() {
+  const O = LQ.obs(); if (!O) { $('obt').innerHTML = '<div class="empty">Loading a year of 15m candles…</div>'; return; }
+  const q = (c, k) => isFinite(c[k].p) ? `${pc(c[k].p)} <span class="faint">(${c[k].w + c[k].l})</span>` : '—', ev = x => isFinite(x) ? `<span class="${x > .1 ? 'up' : x < -.05 ? 'dn' : ''}">${x > 0 ? '+' : ''}${x.toFixed(2)}R</span>` : '—';
+  $('obsub').textContent = `${O.n.toLocaleString('en-US')} order block retests since ${new Date(O.from).toISOString().slice(0, 10)}`;
+  $('obt').innerHTML = `<table class="t"><thead><tr><th>Setup</th><th>TF</th><th class="r">Trades</th><th class="r">Win at 1R</th><th class="r">Win at 2R</th><th class="r">Avg per trade at 2R: older 60%</th><th class="r">Newer 40%</th></tr></thead><tbody>${O.rows.map(r => `<tr><td>${esc(r.name)}</td><td>${r.tf}</td><td class="r num">${r.all.n}</td><td class="r num">${q(r.all, 'r1')}</td><td class="r num">${q(r.all, 'r2')}</td><td class="r num">${ev(r.tr.ev2)}</td><td class="r num"><b>${ev(r.te.ev2)}</b></td></tr>`).join('')}</tbody></table>`;
+  const held = O.rows.filter(r => r.tr.ev2 > .1 && r.te.ev2 > .1 && r.te.r2.w + r.te.r2.l >= 30);
+  $('obn').innerHTML = `<b>Rules tested:</b> an order block is the last opposite candle before a break of the latest swing that left a fair value gap (15m and 1h). Entry: a limit order at the block\'s edge on the first retest (within 2 days on 15m, 2 days on 1h); no trade if price closes through the block first. Stop: just beyond the block. Targets: 1R and 2R (R = entry to stop), within 24 hours. Filters: the block overlaps a confluence zone (2+ maps), and/or the leg into the block swept liquidity (took the prior 20-candle low or high). At 2R a 33% win rate breaks even; "Avg per trade" is the average result in R.<br><br><b>Honest read:</b> ${held.length ? `${held.map(r => `${r.name} (${r.tf})`).join(', ')} stayed positive on both halves with 30+ trades. That is a mild edge at best; trade it small.` : 'no setup stayed positive on both halves with enough trades. The combined strategy (OB in a zone that swept liquidity) looked great on the older data and lost on the newer data. So there is no live signal for it; the order blocks are marked on the chart as levels, the same as the other maps.'}`;
 }
 /* ---------- full screen for every chart card (Esc to exit) ---------- */
 function toggleFS(c) {

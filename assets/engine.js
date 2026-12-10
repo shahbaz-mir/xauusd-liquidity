@@ -190,6 +190,7 @@ const MAPS = [
   { id: 'pools', name: 'Session pools (ICT)', short: 'ICT', fam: 'structure', desc: 'Previous day, week and month highs and lows, the Asian and London ranges, the New York AM range and the day\'s opens. Stops of traders who are long or short gather just beyond these extremes, so price is often drawn to them first (buy-side liquidity above, sell-side below).' },
   { id: 'swings', name: 'Swing & equal highs/lows', short: 'Swing', fam: 'structure', desc: 'Untaken swing highs and lows on 1h, 15m and 5m, plus equal highs and equal lows (two swings at almost the same price). Equal highs/lows are "clean" liquidity: obvious stop clusters that often get run. A swept level is one price traded through and closed back inside.' },
   { id: 'fvg', name: 'Fair value gaps (FVG)', short: 'FVG', fam: 'imbalance', desc: 'Three-candle imbalances on 1h and 15m whose midpoint (consequent encroachment, CE) has not been traded yet. Price tends to return to rebalance them. Shown as zones; the line is the CE.' },
+  { id: 'ob', name: 'Order blocks', short: 'OB', fam: 'structure', desc: 'The last opposite candle before a break of structure that left a fair value gap, on 1h (10 days) and 15m (3 days), not yet retested. Bullish OBs sit below price as demand, bearish OBs above as supply. Shown as zones; the line is the midpoint.' },
   { id: 'gaps', name: 'Opening gaps (NDOG / NWOG)', short: 'Gap', fam: 'imbalance', desc: 'New Day Opening Gap: the 5 PM close to the 6 PM open each evening. New Week Opening Gap: Friday close to Sunday open, last 5 weeks. The midpoint of an untouched gap acts as a magnet.' },
   { id: 'vp', name: 'Volume profile', short: 'VP', fam: 'volume', desc: 'Where the most volume traded: point of control (POC) and the value area high/low (70% of volume) for yesterday, today and this week. Low-volume areas get crossed fast; the POC and value edges attract and hold price.' },
   { id: 'vwap', name: 'VWAP & bands', short: 'VWAP', fam: 'volume', desc: 'Volume-weighted average price of the session (from 6 PM New York) with 1 and 2 standard deviation bands, and the weekly and monthly VWAP. Institutions benchmark fills to VWAP, so price keeps coming back to it.' },
@@ -242,6 +243,12 @@ function compute(T = Date.now()) {
 
   // FVGs
   for (const [tf, Sr, from] of [['1h', G, T - 10 * D], ['15m', F, T - 3 * D]]) fvgOf(Sr, from).forEach(g => add('fvg', { kind: `${tf} ${g.d > 0 ? 'bullish' : 'bearish'} FVG`, short: `${tf} ${g.d > 0 ? 'Bull' : 'Bear'} FVG`, p: g.ce, lo: g.lo, hi: g.hi, tf, t: g.t, status: 'live', part: g.part, w: tf === '1h' ? 1.5 : 1, dir: g.d }));
+
+  // order blocks: untouched since the break of structure that confirmed them
+  for (const [tf, Sr, from] of [['1h', G, T - 10 * D], ['15m', F, T - 3 * D]]) for (const o of obsOf(Sr, from)) {
+    let touched = false; for (let q = o.k + 1; q < Sr.bars.length; q++) if (o.d > 0 ? Sr.bars[q].l <= o.hi : Sr.bars[q].h >= o.lo) { touched = true; break; } if (touched || Math.abs((o.lo + o.hi) / 2 - c) > 3 * a) continue;
+    add('ob', { kind: `${tf} ${o.d > 0 ? 'bullish' : 'bearish'} order block${o.sweep ? ' (swept liquidity)' : ''}`, short: `${tf} ${o.d > 0 ? 'Bull' : 'Bear'} OB`, p: (o.lo + o.hi) / 2, lo: o.lo, hi: o.hi, tf, t: o.t, status: 'live', w: tf === '1h' ? 1.5 : 1, dir: o.d });
+  }
 
   // opening gaps
   { const nd = []; let f = k; for (let n = 0; n < 8 && nd.length < 5; n++) { if (wd(f) !== 1) { const g = gapAt(G, at(addD(f, -1), 17), at(addD(f, -1), 18)); if (g && g.hi - g.lo > .02 * a && g.t <= T) nd.push(g); } f = prevTD(f); }
@@ -556,6 +563,54 @@ function zoneMssStats() {
   return ZM;
 }
 
+/* ---------- order blocks: the last opposite candle before a break of structure that left a fair value gap ---------- */
+function obsOf(Sr, from, L = 2) {
+  const B = Sr.bars, out = [], j0 = Math.max(L + 1, firstAt(Sr, from)); if (j0 < 0) return out; let sh = null, sl = null;
+  const isH = j => B[j].h > B[j - 1].h && B[j].h > B[j - 2].h && B[j].h >= B[j + 1].h && B[j].h >= B[j + 2].h, isL = j => B[j].l < B[j - 1].l && B[j].l < B[j - 2].l && B[j].l <= B[j + 1].l && B[j].l <= B[j + 2].l;
+  for (let k = Math.max(j0, 30); k < B.length; k++) {
+    const c = k - L; if (c >= 2) { if (isH(c)) sh = { p: B[c].h, j: c }; if (isL(c)) sl = { p: B[c].l, j: c }; }
+    for (const d of [1, -1]) {
+      const s = d > 0 ? sh : sl; if (!s || (d > 0 ? !(B[k].c > s.p) : !(B[k].c < s.p))) continue;
+      if (d > 0) sh = null; else sl = null; // one break per swing
+      let x = s.j; for (let q = s.j; q <= k; q++) if (d > 0 ? B[q].l < B[x].l : B[q].h > B[x].h) x = q; // the extreme of the leg before the break
+      let j = -1; for (let q = x; q >= Math.max(1, x - 5); q--) if (d > 0 ? B[q].c < B[q].o : B[q].c > B[q].o) { j = q; break; } if (j < 0) continue;
+      let fvg = false; for (let q = j + 2; q <= k; q++) if (d > 0 ? B[q].l > B[q - 2].h : B[q].h < B[q - 2].l) { fvg = true; break; } if (!fvg) continue;
+      let lo = B[j].l, hi = B[j].h; if (d > 0) lo = Math.min(lo, B[x].l); else hi = Math.max(hi, B[x].h);
+      let ext = Infinity, exh = -Infinity; for (let q = Math.max(0, x - 20); q < x; q++) { ext = Math.min(ext, B[q].l); exh = Math.max(exh, B[q].h); }
+      out.push({ d, lo, hi, j, x, k, t: B[j].t, tc: B[k].t + Sr.tf, sweep: d > 0 ? B[x].l < ext : B[x].h > exh });
+    }
+  }
+  return out;
+}
+// R-multiple outcome from a limit entry inside bar k: stop checked on the fill bar too
+function rOutcome(B, k, entry, dir, R, m, hz) {
+  const tp = entry + dir * m * R, sl = entry - dir * R; if (dir > 0 ? B[k].l <= sl : B[k].h >= sl) return 'loss';
+  for (let q = k + 1; q <= k + hz && q < B.length - 1; q++) { const b = B[q]; if (dir > 0 ? b.l <= sl : b.h >= sl) return 'loss'; if (dir > 0 ? b.h >= tp : b.l <= tp) return 'win'; }
+  return k + hz < B.length - 1 ? 'none' : null;
+}
+let OBS = null;
+function obStats() {
+  if (!F15) return null; const G = S.h1, out = [], zc = new Map(), zones = k => { if (!zc.has(k)) zc.set(k, histZones(k) || { zones: [] }); return zc.get(k).zones; };
+  for (const [tf, Sr] of [['15m', F15], ['1h', G]]) {
+    const B = Sr.bars, from = Math.max(F15.bars[0].t + 8 * D, G.bars[30 * 24].t), wait = tf === '15m' ? 192 : 48, hz = tf === '15m' ? 96 : 24;
+    for (const o of obsOf(Sr, from)) {
+      let e = -1; for (let q = o.k + 1; q < Math.min(B.length - 1, o.k + wait); q++) { if (o.d > 0 ? B[q].c < o.lo : B[q].c > o.hi) break; if (o.d > 0 ? B[q].l <= o.hi : B[q].h >= o.lo) { e = q; break; } }
+      if (e < 0) continue; const a = G.atr[lastClosed(G, B[e].t)]; if (!(a > 0)) continue;
+      const entry = o.d > 0 ? Math.min(o.hi, B[e].o) : Math.max(o.lo, B[e].o), stop = o.d > 0 ? o.lo - .05 * a : o.hi + .05 * a, R = Math.abs(entry - stop); if (!(R > .05 * a) || R > 2 * a) continue;
+      const r1 = rOutcome(B, e, entry, o.d, R, 1, hz), r2 = rOutcome(B, e, entry, o.d, R, 2, hz), r3 = rOutcome(B, e, entry, o.d, R, 3, hz); if (r1 == null || r2 == null || r3 == null) continue;
+      const zs = zones(tradeDay(B[e].t)), inZ = zs.some(z => z.p >= o.lo - .1 * a && z.p <= o.hi + .1 * a);
+      out.push({ tf, t: B[e].t, d: o.d, sweep: o.sweep, zone: inZ, r1, r2, r3, size: (o.hi - o.lo) / a });
+    }
+  }
+  out.sort((a, b) => a.t - b.t); const cutT = out.length ? out[Math.floor(out.length * .6)].t : 0;
+  const cell = f => { const y = out.filter(f), w = k => y.filter(e => e[k] === 'win').length, l = k => y.filter(e => e[k] === 'loss').length, s = k => { const W = w(k), Lx = l(k); return { w: W, l: Lx, p: W + Lx ? W / (W + Lx) : NaN }; };
+    const a = s('r1'), b = s('r2'), c = s('r3'); return { n: y.length, r1: a, r2: b, r3: c, ev2: b.w + b.l ? (2 * b.w - b.l) / (b.w + b.l) : NaN, ev3: c.w + c.l ? (3 * c.w - c.l) / (c.w + c.l) : NaN }; };
+  const both = f => ({ all: cell(f), tr: cell(e => e.t < cutT && f(e)), te: cell(e => e.t >= cutT && f(e)) });
+  const V = [['Every order block (BOS + FVG)', e => true], ['OB inside a confluence zone', e => e.zone], ['OB that swept liquidity first', e => e.sweep], ['OB in a zone and swept liquidity (the combined strategy)', e => e.zone && e.sweep]];
+  OBS = { n: out.length, cutT, from: out.length ? out[0].t : null, ev: out, rows: V.flatMap(([name, f]) => ['15m', '1h'].map(tf => ({ name, tf, ...both(e => e.tf === tf && f(e)) }))) };
+  return OBS;
+}
+
 /* ---------- live verdict: reversal or continuation, decided at the close of the 15m candle that took the level ---------- */
 // Fixed rule, no fitting: 15m candle closed back inside the level -> REVERSAL, closed beyond -> CONTINUATION.
 // Its probability and accuracy come from every take of the past year, judged on 15m candles over the next 4 hours
@@ -567,7 +622,7 @@ async function loadF15(onDone) {
     const ixk = async end => SRC === 'xau' ? (await fj(`indexPriceKlines?pair=XAUUSDT&interval=15m&limit=1000` + (end ? `&endTime=${end}` : ''))).map(a => ({ t: +a[0], o: +a[1], h: +a[2], l: +a[3], c: +a[4], v: 0, tb: 0 })) : kl('PAXGUSDT', '15m', 1000, end);
     let out = [], end; const from = Date.now() - 366 * D;
     for (let i = 0; i < 40; i++) { const b = await ixk(end); if (!b.length) break; out = b.concat(out.filter(x => x.t > b.at(-1).t)); end = b[0].t - 1; if (b[0].t < from || b.length < 1000) break; }
-    raw.f15 = out; F15 = series(shift(out), M15); verdictStats(); try { zoneStats(); } catch (e) { console.error('zone stats', e); } onDone && onDone();
+    raw.f15 = out; F15 = series(shift(out), M15); verdictStats(); try { zoneStats(); } catch (e) { console.error('zone stats', e); } try { obStats(); } catch (e) { console.error('ob stats', e); } onDone && onDone();
   } catch (e) { console.error('15m history', e); } finally { f15Loading = false; }
 }
 function verdictStats() {
@@ -675,5 +730,5 @@ function cot() {
   return R.map((r, i) => { const net = r.mmL - r.mmS, w = R.slice(Math.max(0, i - 155), i + 1).map(x => x.mmL - x.mmS); return { ...r, net, ch: i ? net - (R[i - 1].mmL - R[i - 1].mmS) : null, pct: w.filter(x => x <= net).length / w.length }; });
 }
 
-window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, offVer: () => offVer, FEAT, SIGN, loadF15, verdicts: () => VD, verdictsNow, zones: () => ZS, zonesNow, zoneMss: () => ZM, avwap, anchors, monthEnd, loadM1Hist, ZB, ZFAM, sweepStats, sweeps: () => SW, sweepsNow, SWG, src: () => SRC, setUserOff, userOff: () => SRC === 'xau' ? spotOff : 0, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
+window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, offVer: () => offVer, FEAT, SIGN, loadF15, verdicts: () => VD, verdictsNow, zones: () => ZS, zonesNow, zoneMss: () => ZM, obs: () => OBS, obsOf, avwap, anchors, monthEnd, loadM1Hist, ZB, ZFAM, sweepStats, sweeps: () => SW, sweepsNow, SWG, src: () => SRC, setUserOff, userOff: () => SRC === 'xau' ? spotOff : 0, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
 })();
