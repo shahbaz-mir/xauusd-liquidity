@@ -1,0 +1,338 @@
+/* XAU Liquidity: pages, chart and rendering. */
+(function () {
+'use strict';
+const { MAPS, MAP, SESS } = LQ, $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const money = x => x == null || !isFinite(x) ? '—' : x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const pc = x => isFinite(x) ? Math.round(x * 100) + '%' : '—';
+const num = x => Math.round(x).toLocaleString('en-US'), sg = x => (x > 0 ? '+' : x < 0 ? '−' : '') + num(Math.abs(x));
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const famColor = f => css('--f-' + f);
+const mapColor = id => famColor(MAP[id].fam);
+const sw = id => `<span class="sw" style="background:var(--f-${MAP[id].fam})"></span>`;
+const tag = (id, text) => `<span class="tag">${sw(id)}${esc(text)}</span>`;
+const stTag = s => `<span class="st ${s}">${s === 'live' ? 'Untaken' : s === 'swept' ? 'Swept' : 'Taken'}</span>`;
+const fLoc = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
+const tzName = (Intl.DateTimeFormat().resolvedOptions().timeZone || 'local').replace(/_/g, ' ');
+let R = null, Z = null, page = null, lastPx = null;
+
+/* ---------- chart with clean, non-overlapping labels ---------- */
+const nyTime = t => { const p = LQ.ny(t); return Date.UTC(p.y, p.m - 1, p.d, p.h, p.mi) / 1000; };
+class LChart {
+  constructor(box, opt) {
+    this.box = box; this.opt = Object.assign({ tf: '15m', maps: new Set(MAPS.map(m => m.id)), taken: false, zones: null }, opt);
+    box.innerHTML = '<div class="lc"></div><div class="ov"></div>';
+    this.el = box.firstChild; this.ov = box.lastChild; this.lines = []; this.items = [];
+    this.chart = LightweightCharts.createChart(this.el, { autoSize: true, layout: { background: { color: 'transparent' }, textColor: css('--ink2'), fontFamily: 'Inter, system-ui, sans-serif', fontSize: 11 },
+      grid: { vertLines: { color: css('--grid') }, horzLines: { color: css('--grid') } }, rightPriceScale: { borderColor: css('--line'), scaleMargins: { top: .08, bottom: .08 } },
+      timeScale: { borderColor: css('--line'), timeVisible: true, secondsVisible: false, rightOffset: 48 }, crosshair: { mode: 0 }, handleScale: { axisPressedMouseMove: true } });
+    this.cs = this.chart.addCandlestickSeries({ upColor: css('--up'), downColor: css('--dn'), borderVisible: false, wickUpColor: css('--up'), wickDownColor: css('--dn'), priceLineColor: css('--ink3') });
+    this.setTf(this.opt.tf);
+    const loop = () => { if (!this.box.isConnected) return; this.layout(); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+  }
+  setTf(tf) {
+    this.opt.tf = tf; const S = LQ.S[{ '5m': 'm5', '15m': 'm15', '1h': 'h1' }[tf]], n = { '5m': 576, '15m': 672, '1h': 720 }[tf];
+    this.cs.setData(S.bars.slice(-n).map(b => ({ time: nyTime(b.t), open: b.o, high: b.h, low: b.l, close: b.c })));
+    this.lastT = S.bars.at(-1).t; this.sig = '';
+  }
+  live() { const S = LQ.S[{ '5m': 'm5', '15m': 'm15', '1h': 'h1' }[this.opt.tf]], b = S.bars.at(-1); if (b.t < this.lastT) return; this.lastT = b.t; this.cs.update({ time: nyTime(b.t), open: b.o, high: b.h, low: b.l, close: b.c }); }
+  levels(R) {
+    this.lines.forEach(l => this.cs.removePriceLine(l)); this.lines = [];
+    const o = this.opt, lim = 3.2 * R.a, items = [];
+    if (o.zones) { // confluence mode
+      o.zones.forEach(z => { if (Math.abs(z.p - R.c) > lim) return; items.push({ p: z.p, lo: z.lo === z.hi ? null : z.lo, hi: z.lo === z.hi ? null : z.hi, w: z.weight, col: css('--accent'), txt: [...new Set(z.items.slice().sort((a, b) => b.w - a.w).map(l => l.short))].slice(0, 3).join(' · '), sub: z.score > 1 ? `${z.score} maps` : '', fam: null, solid: z.score >= 3 }); });
+    } else {
+      R.levels.forEach(l => { if (!o.maps.has(l.map) || (!l.live && !o.taken) || Math.abs(l.p - R.c) > lim) return; items.push({ p: l.p, lo: l.lo, hi: l.hi, w: l.w, col: mapColor(l.map), txt: l.short, fam: MAP[l.map].fam, dim: !l.live, solid: l.w >= 1.5 }); });
+    }
+    // one label for levels within 0.06 ATR of each other
+    items.sort((x, y) => x.p - y.p); const groups = [];
+    for (const it of items) { const g = groups.at(-1); if (g && it.p - g.p0 <= .06 * R.a && !it.lo && !g.lo) { g.list.push(it); g.p = (g.p * (g.list.length - 1) + it.p) / g.list.length; } else groups.push({ p0: it.p, p: it.p, lo: it.lo, hi: it.hi, list: [it] }); }
+    groups.forEach(g => { g.w = g.list.reduce((t, x) => t + x.w, 0); g.dim = g.list.every(x => x.dim); g.col = g.list.slice().sort((x, y) => y.w - x.w)[0].col; });
+    for (const it of items) this.lines.push(this.cs.createPriceLine({ price: it.p, color: it.col + (it.dim ? '55' : it.solid ? 'bb' : '77'), lineWidth: it.w >= 2 ? 2 : 1, lineStyle: it.solid ? 0 : 2, axisLabelVisible: false, title: '' }));
+    this.groups = groups; this.sig = '';
+  }
+  layout() {
+    if (!this.groups) return;
+    const h = this.el.clientHeight, ts = this.chart.timeScale(), pw = this.el.clientWidth - this.chart.priceScale('right').width(), th = h - ts.height();
+    const y0 = this.cs.priceToCoordinate(this.groups[0] ? this.groups[0].p : 0), sig = [h, pw, y0, this.groups.length, this.cs.priceToCoordinate(R ? R.c : 0)].join();
+    if (sig === this.sig) return; this.sig = sig;
+    Object.assign(this.ov.style, { width: pw + 'px', height: th + 'px' });
+    let html = '';
+    const vis = this.groups.map(g => ({ g, y: this.cs.priceToCoordinate(g.p) })).filter(x => x.y != null && x.y > 6 && x.y < th - 6);
+    // zones
+    for (const { g } of vis) if (g.lo != null) { const a = this.cs.priceToCoordinate(g.hi), b = this.cs.priceToCoordinate(g.lo); if (a == null || b == null) continue; html += `<div class="zone" style="top:${Math.min(a, b)}px;height:${Math.max(2, Math.abs(b - a))}px;width:${pw}px;background:${g.col}1f;border-color:${g.col}55"></div>`; }
+    // labels: keep the strongest that fit, then push apart so none overlap
+    const GAP = 19, cap = Math.max(4, Math.floor((th - 10) / GAP));
+    let L = vis.length > cap ? vis.slice().sort((a, b) => b.g.w - a.g.w).slice(0, cap) : vis.slice();
+    L.sort((a, b) => a.y - b.y); L.forEach((x, i) => { x.ly = i ? Math.max(x.y, L[i - 1].ly + GAP) : Math.max(x.y, 9); });
+    if (L.length && L.at(-1).ly > th - 9) { L.at(-1).ly = th - 9; for (let i = L.length - 2; i >= 0; i--) L[i].ly = Math.min(L[i].ly, L[i + 1].ly - GAP); }
+    for (const x of L) {
+      const g = x.g, names = [...new Set(g.list.map(i => i.txt))], txt = names.length > 3 ? names.slice(0, 3).join(' · ') + ` +${names.length - 3}` : names.join(' · ');
+      const sub = g.list[0].sub ? `<span class="pp">${esc(g.list[0].sub)}</span>` : '';
+      if (Math.abs(x.ly - x.y) > 2) html += `<div class="lead" style="top:${x.y}px;right:0;width:6px;background:${g.col}"></div>`;
+      html += `<div class="lab${g.dim ? ' dim' : ''}" style="top:${x.ly}px;right:8px"><span class="sw" style="background:${g.col}"></span>${esc(txt)}${sub}<span class="pp">${money(g.p)}</span></div>`;
+    }
+    this.ov.innerHTML = html;
+  }
+  fit() { this.chart.timeScale().scrollToRealTime(); }
+}
+
+/* ---------- shared bits ---------- */
+function sidebar() {
+  const cnt = id => R ? R.levels.filter(l => l.map === id && l.live && l.datr <= 3).length : '';
+  const on = h => location.hash === h || (h === '#/' && (location.hash === '' || location.hash === '#')) ? ' class="on"' : '';
+  const fams = [['structure', 'Structure'], ['imbalance', 'Imbalance'], ['volume', 'Volume & flow'], ['reference', 'Reference levels'], ['positioning', 'Positioning']];
+  $('side').innerHTML = `<div class="grp"><h4>Dashboard</h4><a href="#/"${on('#/')}>Overview</a><a href="#/chart"${on('#/chart')}>Liquidity chart</a><a href="#/confluence"${on('#/confluence')}>Confluence zones<span class="cnt">${Z ? Z.filter(z => z.score >= 2).length : ''}</span></a></div>` +
+    fams.map(([f, n]) => `<div class="grp"><h4>${n}</h4>${MAPS.filter(m => m.fam === f).map(m => `<a href="#/map/${m.id}"${on('#/map/' + m.id)}>${sw(m.id)}${esc(m.name)}<span class="cnt">${cnt(m.id)}</span></a>`).join('')}${f === 'positioning' ? `<a href="#/positioning"${on('#/positioning')}><span class="sw" style="background:var(--ink3)"></span>COT, options & retail</a>` : ''}</div>`).join('') +
+    `<div class="grp"><h4>Market</h4><a href="#/hours"${on('#/hours')}>Liquidity by hour</a><a href="#/about"${on('#/about')}>How it works</a></div>`;
+  document.querySelectorAll('#tabs a').forEach(a => { const h = a.getAttribute('href'); a.classList.toggle('on', location.hash === h || (h === '#/' && !location.hash.slice(2)) || (h === '#/maps' && location.hash.startsWith('#/map/')) || (h === '#/positioning' && location.hash === '#/cot')); });
+}
+function header() {
+  if (!R) return; const dop = R.levels.find(l => l.kind === 'Daily open (6 PM)'), ch = dop ? R.c - dop.p : 0;
+  $('px').textContent = money(R.c); $('chg').textContent = dop ? `${ch >= 0 ? '+' : '−'}${money(Math.abs(ch))} (${(ch / dop.p * 100).toFixed(2)}%)` : ''; $('chg').className = 'chg num ' + (ch >= 0 ? 'up' : 'dn');
+  const p = LQ.ny(Date.now()); $('sess').textContent = `${SESS[R.sess]} · ${String(p.h).padStart(2, '0')}:${String(p.mi).padStart(2, '0')} New York`;
+  document.title = `${money(R.c)} · XAU Liquidity`;
+}
+const ptitle = (h, p, right = '') => `<div class="ptitle"><div><h1>${h}</h1>${p ? `<p>${p}</p>` : ''}</div>${right ? `<div style="margin-left:auto">${right}</div>` : ''}</div>`;
+const seg = (id, opts, cur) => `<div class="seg" id="${id}">${opts.map(([v, t]) => `<button data-v="${v}"${v === cur ? ' class="on"' : ''}>${t}</button>`).join('')}</div>`;
+function onSeg(id, f) { $(id).addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; $(id).querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); f(b.dataset.v); }); }
+function chipsFor(z, max = 5) { const seen = new Set(), out = []; z.items.slice().sort((a, b) => b.w - a.w).forEach(l => { const k = l.map + l.short; if (seen.has(k)) return; seen.add(k); out.push(tag(l.map, l.short)); }); return out.slice(0, max).join('') + (out.length > max ? `<span class="tag">+${out.length - max}</span>` : ''); }
+function ladderHTML(n = 7) {
+  const zs = Z.filter(z => z.datr <= 3), up = zs.filter(z => z.pos > 0).sort((a, b) => a.p - b.p).slice(0, n).reverse(), dn = zs.filter(z => z.pos < 0).sort((a, b) => b.p - a.p).slice(0, n);
+  const row = (z, cls) => `<div class="row ${cls}"><div class="p">${money(z.p)}</div><div class="tags">${chipsFor(z)}</div><div class="d">${z.pos > 0 ? '+' : '−'}$${money(Math.abs(z.p - R.c))} · ${z.datr.toFixed(2)} ATR</div><div class="pr">${pc(z.ch1)}<div class="bar"><i style="width:${Math.round((z.ch1 || 0) * 100)}%"></i></div></div></div>`;
+  return `<div class="ladder"><div class="head"><span>Price</span><span>Liquidity at this price</span><span>Distance</span><span>Hit in 1h</span></div>${up.map(z => row(z, 'above')).join('') || '<div class="empty">No untaken liquidity above within 3 ATR</div>'}<div class="now"><span class="num">${money(R.c)}</span><span>Current price</span><span style="font-weight:500;font-size:12px">1h ATR $${money(R.a)}</span></div>${dn.map(z => row(z, 'below')).join('') || '<div class="empty">No untaken liquidity below within 3 ATR</div>'}</div>`;
+}
+function draws() { // the likeliest strong pool on each side
+  const pick = sd => Z.filter(z => z.pos === sd && (z.score >= 2 || z.weight >= 2)).sort((a, b) => (b.ch1 * Math.sqrt(b.weight)) - (a.ch1 * Math.sqrt(a.weight)))[0];
+  return { up: pick(1), dn: pick(-1) };
+}
+function levelTable(list, opts = {}) {
+  if (!list.length) return '<div class="empty">No levels right now.</div>';
+  return `<table class="t"><thead><tr><th>Level</th>${opts.map ? '<th>Map</th>' : ''}<th class="r">Price</th><th>Status</th><th class="r">Distance</th><th class="r">Hit in 1h</th><th class="r">Hit in 4h</th></tr></thead><tbody>` +
+    list.map(l => `<tr class="${l.live ? '' : 'dim'}"><td>${l.lo != null ? `${esc(l.kind)} <span class="faint">${money(l.lo)}–${money(l.hi)}</span>` : esc(l.kind)}</td>${opts.map ? `<td>${tag(l.map, MAP[l.map].short)}</td>` : ''}<td class="r num"><b>${money(l.p)}</b></td><td>${l.ref ? '<span class="faint">reference</span>' : stTag(l.status)}</td><td class="r num ${l.pos > 0 ? 'up' : 'dn'}">${l.pos > 0 ? '▲' : '▼'} $${money(l.dist)} <span class="faint">${l.datr.toFixed(2)} ATR</span></td><td class="r num">${l.live ? pc(l.ch1) : '—'}</td><td class="r num">${l.live ? pc(l.ch4) : '—'}</td></tr>`).join('') + '</tbody></table>';
+}
+function fmtAgo(t) { const m = Math.round((Date.now() - t) / 60e3); return m < 60 ? m + ' min ago' : m < 48 * 60 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' days ago'; }
+
+/* ---------- pages ---------- */
+const P = {};
+P.overview = {
+  mount(m) {
+    m.innerHTML = ptitle('Gold liquidity overview', 'Where the stops and resting orders sit around XAU/USD right now, from every liquidity map combined. Levels that several maps agree on are merged into one row.') +
+      '<div class="kpis" id="kp"></div><div class="grid2"><div><div class="card"><div class="hd"><h3>Liquidity ladder</h3><span class="sub">untaken levels, nearest first</span></div><div class="bd flush" id="lad"></div></div></div><div><div class="card"><div class="hd"><h3>Draw on liquidity</h3><span class="sub">strongest pool each side</span></div><div class="bd" id="dol"></div></div><div class="card"><div class="hd"><h3>Maps at a glance</h3><span class="right"><a href="#/maps">All maps →</a></span></div><div class="bd flush" id="mg"></div></div></div></div>' +
+      `<div class="card"><div class="hd"><h3>Key liquidity on the chart</h3><span class="sub">session pools, equal highs/lows and 3+ map confluence</span><span class="right">${seg('otf', [['5m', '5m'], ['15m', '15m'], ['1h', '1h']], '15m')}<a href="#/chart" style="margin-left:6px">Full chart →</a></span></div><div class="chartbox sm" id="oc"></div></div>`;
+    this.ch = new LChart($('oc'), { tf: '15m', maps: new Set(['pools', 'swings', 'gaps', 'options', 'retail']) });
+    onSeg('otf', v => { this.ch.setTf(v); this.ch.levels(R); });
+  },
+  update() {
+    const d = draws(), used = R.today && R.adr ? (R.today.h - R.today.l) / R.adr : NaN, rt = R.rt, cot = LQ.cot(), cl = cot && cot.at(-1);
+    const nb = Z.filter(z => z.pos > 0).sort((a, b) => a.p - b.p)[0], ns = Z.filter(z => z.pos < 0).sort((a, b) => b.p - a.p)[0];
+    $('kp').innerHTML = [
+      ['XAU/USD', money(R.c), `1h ATR $${R.a.toFixed(1)} · ADR $${R.adr.toFixed(0)}`],
+      ['Session', SESS[R.sess], `${fLoc.format(new Date())} your time`],
+      ['Day range used', pc(used), `$${money(R.today ? R.today.h - R.today.l : NaN)} of $${money(R.adr)} ADR`, used],
+      ['Nearest buy-side', nb ? money(nb.p) : '—', nb ? `+$${money(nb.p - R.c)} · ${pc(nb.ch1)} in 1h` : '', null, 'up'],
+      ['Nearest sell-side', ns ? money(ns.p) : '—', ns ? `−$${money(R.c - ns.p)} · ${pc(ns.ch1)} in 1h` : '', null, 'dn'],
+      rt ? ['Retail long', pc(rt.longPct / 100), `Myfxbook · ${pc(rt.shortPct / 100)} short`, rt.longPct / 100] : cl ? ['Funds net (COT)', sg(cl.net), `${pc(cl.pct)} percentile · week ${cl.d}`, cl.pct] : ['Positioning', '—', 'loading'],
+    ].map(([l, v, s, m, c]) => `<div class="kpi"><div class="l">${l}</div><div class="v num ${c || ''}">${v}</div><div class="s">${s}</div>${m != null && isFinite(m) ? `<div class="meter"><i style="width:${Math.min(100, Math.round(m * 100))}%"></i></div>` : ''}</div>`).join('');
+    $('lad').innerHTML = ladderHTML(7);
+    const dl = (z, sd) => z ? `<div style="display:flex;align-items:center;gap:14px;padding:10px 0;border-bottom:1px solid var(--line2)"><div style="font-size:22px" class="${sd > 0 ? 'up' : 'dn'}">${sd > 0 ? '▲' : '▼'}</div><div style="flex:1;min-width:0"><div style="font-weight:700;font-size:16px" class="num">${money(z.p)} <span class="faint" style="font-size:12px;font-weight:500">${sd > 0 ? 'buy-side' : 'sell-side'} · ${z.score} map${z.score > 1 ? 's' : ''}</span></div><div style="margin-top:4px">${chipsFor(z, 6)}</div></div><div style="text-align:right"><div style="font-weight:700;font-size:18px" class="num">${pc(z.ch1)}</div><div class="faint" style="font-size:11.5px">next hour · ${pc(z.ch4)} in 4h</div></div></div>` : `<div class="empty">No strong pool ${sd > 0 ? 'above' : 'below'} within 3 ATR.</div>`;
+    const more = d.up && d.dn ? (d.up.ch1 > d.dn.ch1 + .05 ? 'The pool above is more likely to be reached first.' : d.dn.ch1 > d.up.ch1 + .05 ? 'The pool below is more likely to be reached first.' : 'Both sides are about equally likely in the next hour.') : '';
+    $('dol').innerHTML = dl(d.up, 1) + dl(d.dn, -1) + `<p class="note" style="margin:10px 0 0">${more} Chances come from how far price travelled in the next 1 and 4 hours on every ${SESS[R.sess]} hour of the past year, at this distance in ATR.</p>`;
+    $('mg').innerHTML = `<table class="t"><thead><tr><th>Map</th><th class="r">Nearest above</th><th class="r">Nearest below</th><th class="r">Untaken</th></tr></thead><tbody>${MAPS.map(m => { const L = R.levels.filter(l => l.map === m.id && l.live), a = L.filter(l => l.pos > 0).sort((x, y) => x.p - y.p)[0], b = L.filter(l => l.pos < 0).sort((x, y) => y.p - x.p)[0];
+      return `<tr><td><a href="#/map/${m.id}" style="color:var(--ink);display:inline-flex;align-items:center;gap:8px">${sw(m.id)}${esc(m.name)}</a></td><td class="r num">${a ? `${money(a.p)} <span class="faint">${esc(a.short)}</span>` : '<span class="faint">—</span>'}</td><td class="r num">${b ? `${money(b.p)} <span class="faint">${esc(b.short)}</span>` : '<span class="faint">—</span>'}</td><td class="r num">${L.length || '<span class="faint">0</span>'}</td></tr>`; }).join('')}</tbody></table>`;
+    const top = [1, -1].flatMap(sd => Z.filter(z => z.pos === sd && z.datr <= 2.5 && (z.score >= 3 || z.items.some(l => (l.map === 'pools' && !l.ref) || l.eq))).sort((x, y) => y.weight - x.weight).slice(0, 5));
+    this.ch.opt.zones = top.map(z => ({ ...z, lo: z.p, hi: z.p })); this.ch.levels(R);
+    this.ch.live();
+  },
+};
+P.chart = {
+  mount(m) {
+    const st = JSON.parse(localStorage.getItem('lq-maps') || 'null') || ['pools', 'swings', 'fvg', 'gaps', 'vp'];
+    this.maps = new Set(st); this.taken = false;
+    m.innerHTML = ptitle('Liquidity chart', 'Switch maps on and off. Labels never overlap: nearby levels share one label, and when space runs out only the strongest are named.') +
+      `<div class="card"><div class="hd"><h3>XAU/USD</h3><span class="sub" id="csub"></span><span class="right">${seg('ctf', [['5m', '5m'], ['15m', '15m'], ['1h', '1h']], '15m')}<div class="seg"><button id="tk">Show taken</button></div><div class="seg"><button id="allm">All</button><button id="nonem">None</button></div></span></div>` +
+      `<div class="chipsel" id="cm">${MAPS.map(x => `<label class="${this.maps.has(x.id) ? 'on' : ''}" data-id="${x.id}">${sw(x.id)}${esc(x.name)}</label>`).join('')}</div><div class="chartbox" id="cc"></div>` +
+      `<div class="legend"><span><span class="sw" style="background:var(--f-structure)"></span>Structure</span><span><span class="sw" style="background:var(--f-imbalance)"></span>Imbalance</span><span><span class="sw" style="background:var(--f-volume)"></span>Volume & flow</span><span><span class="sw" style="background:var(--f-reference)"></span>Reference</span><span><span class="sw" style="background:var(--f-positioning)"></span>Positioning</span><span>Solid line = stronger level, dashed = minor, shaded = zone</span></div></div>` +
+      '<div class="card"><div class="hd"><h3>Levels shown</h3><span class="sub">within 3 ATR of price</span></div><div class="bd flush" id="ct"></div></div>';
+    this.ch = new LChart($('cc'), { tf: '15m', maps: this.maps });
+    const save = () => { localStorage.setItem('lq-maps', JSON.stringify([...this.maps])); this.update(); };
+    $('cm').addEventListener('click', e => { const l = e.target.closest('label'); if (!l) return; e.preventDefault(); const id = l.dataset.id; this.maps.has(id) ? this.maps.delete(id) : this.maps.add(id); l.classList.toggle('on', this.maps.has(id)); save(); });
+    $('allm').onclick = () => { MAPS.forEach(x => this.maps.add(x.id)); $('cm').querySelectorAll('label').forEach(l => l.classList.add('on')); save(); };
+    $('nonem').onclick = () => { this.maps.clear(); $('cm').querySelectorAll('label').forEach(l => l.classList.remove('on')); save(); };
+    $('tk').onclick = () => { this.taken = !this.taken; $('tk').classList.toggle('on', this.taken); this.ch.opt.taken = this.taken; this.update(); };
+    onSeg('ctf', v => { this.ch.setTf(v); this.ch.levels(R); });
+  },
+  update() {
+    this.ch.opt.maps = this.maps; this.ch.levels(R); this.ch.live();
+    const L = R.levels.filter(l => this.maps.has(l.map) && (l.live || this.taken) && l.datr <= 3).sort((a, b) => b.p - a.p);
+    $('csub').textContent = `${L.filter(l => l.live).length} untaken levels from ${this.maps.size} map${this.maps.size === 1 ? '' : 's'} · times in New York`;
+    $('ct').innerHTML = levelTable(L, { map: true });
+  },
+};
+P.confluence = {
+  mount(m) {
+    this.band = .15;
+    m.innerHTML = ptitle('Confluence zones', 'Every untaken level from all 13 maps, grouped where they sit close together. The more different maps agree on a price, the more orders are likely resting there.') +
+      `<div class="card"><div class="hd"><h3>Zones on the chart</h3><span class="sub">2 or more maps agreeing</span><span class="right">${seg('zb', [['.1', 'Tight'], ['.15', 'Normal'], ['.25', 'Wide']], '.15')}${seg('ztf', [['5m', '5m'], ['15m', '15m'], ['1h', '1h']], '15m')}</span></div><div class="chartbox" id="zc"></div></div>` +
+      '<div class="card"><div class="hd"><h3>All zones</h3><span class="sub" id="zsub"></span></div><div class="bd flush" id="zt"></div></div>';
+    this.ch = new LChart($('zc'), { tf: '15m', zones: [] });
+    onSeg('zb', v => { this.band = +v; this.update(); }); onSeg('ztf', v => { this.ch.setTf(v); this.update(); });
+  },
+  update() {
+    const zs = LQ.confluence(R, this.band).filter(z => z.score >= 2);
+    this.ch.opt.zones = zs; this.ch.levels(R); this.ch.live();
+    $('zsub').textContent = `${zs.length} zones within 3 ATR · band ${this.band} ATR ($${money(this.band * R.a)})`;
+    $('zt').innerHTML = zs.length ? `<table class="t"><thead><tr><th>Side</th><th class="r">Price</th><th class="r">Range</th><th>Maps agreeing</th><th class="r">Score</th><th class="r">Distance</th><th class="r">Hit in 1h</th><th class="r">Hit in 4h</th></tr></thead><tbody>${zs.sort((a, b) => b.p - a.p).map(z => `<tr><td class="${z.pos > 0 ? 'up' : 'dn'}"><b>${z.pos > 0 ? '▲ Buy-side' : '▼ Sell-side'}</b></td><td class="r num"><b>${money(z.p)}</b></td><td class="r num faint">${money(z.lo)}–${money(z.hi)}</td><td style="white-space:normal">${chipsFor(z, 8)}</td><td class="r num"><b>${z.score}</b> <span class="faint">/ ${z.items.length} levels</span></td><td class="r num">$${money(Math.abs(z.p - R.c))} <span class="faint">${z.datr.toFixed(2)} ATR</span></td><td class="r num">${pc(z.ch1)}</td><td class="r num">${pc(z.ch4)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No zones where two maps agree right now.</div>';
+  },
+};
+P.maps = {
+  mount(m) { m.innerHTML = ptitle('All liquidity maps', '13 ways traders map gold liquidity. Open one to see it alone on the chart with every level and its odds.') + '<div class="card"><div class="bd flush"><div class="mapcards" id="mc"></div></div></div>'; },
+  update() {
+    $('mc').innerHTML = MAPS.map(m => { const L = R.levels.filter(l => l.map === m.id && l.live), a = L.filter(l => l.pos > 0).sort((x, y) => x.p - y.p)[0], b = L.filter(l => l.pos < 0).sort((x, y) => y.p - x.p)[0];
+      return `<a class="mapcard" href="#/map/${m.id}"><div class="n">${sw(m.id)}${esc(m.name)}</div><div class="note" style="margin-top:6px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden">${esc(m.desc)}</div><div class="x"><span class="up">▲ ${a ? money(a.p) : '—'}</span><span class="dn">▼ ${b ? money(b.p) : '—'}</span><span>${L.length} untaken</span></div></a>`; }).join('');
+  },
+};
+P.map = {
+  mount(m, id) {
+    const M = MAP[id]; if (!M) { location.hash = '#/maps'; return; } this.id = id; this.taken = false;
+    const side = ['vp', 'delta', 'liq', 'options', 'retail'].includes(id);
+    m.innerHTML = ptitle(`${sw(id).replace('class="sw"', 'class="sw" style="width:14px;height:14px;display:inline-block;margin-right:10px;vertical-align:2px;background:var(--f-' + M.fam + ')"')}${esc(M.name)}`, esc(M.desc)) + '<div class="kpis" id="mk" style="grid-template-columns:repeat(4,minmax(0,1fr))"></div>' +
+      `<div class="card"><div class="hd"><h3>${esc(M.name)} on the chart</h3><span class="right">${seg('mtf', [['5m', '5m'], ['15m', '15m'], ['1h', '1h']], id === 'fvg' || id === 'gaps' || id === 'pivots' ? '1h' : '15m')}<div class="seg"><button id="mtk"${this.taken ? ' class="on"' : ''}>Show taken</button></div></span></div><div class="${side ? 'two' : ''}"><div class="chartbox" id="mcc"></div>${side ? '<div class="aside" id="mside"></div>' : ''}</div></div>` +
+      '<div class="card"><div class="hd"><h3>Every level</h3><span class="sub" id="msub"></span></div><div class="bd flush" id="mt"></div></div>';
+    this.ch = new LChart($('mcc'), { tf: id === 'fvg' || id === 'gaps' || id === 'pivots' ? '1h' : '15m', maps: new Set([id]), taken: this.taken });
+    onSeg('mtf', v => { this.ch.setTf(v); this.ch.levels(R); });
+    $('mtk').onclick = () => { this.taken = !this.taken; $('mtk').classList.toggle('on', this.taken); this.ch.opt.taken = this.taken; this.update(); };
+  },
+  update() {
+    const id = this.id, L = R.levels.filter(l => l.map === id), live = L.filter(l => l.live), a = live.filter(l => l.pos > 0).sort((x, y) => x.p - y.p)[0], b = live.filter(l => l.pos < 0).sort((x, y) => y.p - x.p)[0];
+    const swept = L.filter(l => l.status === 'swept' && l.tt && Date.now() - l.tt < 24 * 36e5).length;
+    $('mk').innerHTML = [['Untaken levels', live.length, `${L.length - live.length} already taken`], ['Nearest above', a ? money(a.p) : '—', a ? `${esc(a.kind)} · ${pc(a.ch1)} in 1h` : '', 'up'], ['Nearest below', b ? money(b.p) : '—', b ? `${esc(b.kind)} · ${pc(b.ch1)} in 1h` : '', 'dn'], ['Swept last 24h', swept, 'traded through and closed back']]
+      .map(([l, v, s, c]) => `<div class="kpi"><div class="l">${l}</div><div class="v num ${c || ''}">${v}</div><div class="s">${s}</div></div>`).join('');
+    this.ch.levels(R); this.ch.live();
+    const list = L.filter(l => this.taken || l.live).sort((x, y) => y.p - x.p);
+    $('msub').textContent = `${list.length} level${list.length === 1 ? '' : 's'}${this.taken ? ', including taken and swept' : ', untaken only'}`;
+    $('mt').innerHTML = levelTable(list) + mapExtra(id);
+    if ($('mside')) $('mside').innerHTML = mapSide(id);
+  },
+};
+function profileHTML(rows, val, color, fmt, title, mark) {
+  if (!rows || !rows.length) return '<div class="empty">No data</div>';
+  const near = rows.filter(r => Math.abs(r.p - R.c) <= 3 * R.a).sort((a, b) => b.p - a.p), mx = Math.max(...near.map(r => Math.abs(val(r))), 1e-9), step = Math.max(1, Math.ceil(near.length / 34)), out = [];
+  let pxi = 0, bd = Infinity; for (let i = 0; i < near.length; i += step) { const d = Math.abs(near[i].p - R.c); if (d < bd) { bd = d; pxi = i; } }
+  for (let i = 0; i < near.length; i += step) { const g = near.slice(i, i + step), v = g.reduce((t, r) => t + val(r), 0) / g.length, p = g[0].p, isPx = i === pxi; out.push(`<div class="pr" title="${money(p)}: ${fmt(v)}"><span class="num ${isPx ? '' : 'faint'}" style="${isPx ? 'font-weight:700;color:var(--ink)' : ''}">${money(p)}</span><div class="b" style="width:${Math.max(2, Math.abs(v) / mx * 100)}%;background:${typeof color === 'function' ? color(v, p) : color}${mark && mark(p) ? '' : '99'}"></div></div>`); }
+  return `<div class="prof"><div class="note" style="margin-bottom:8px;font-weight:600;color:var(--ink)">${title}</div>${out.join('')}</div>`;
+}
+function mapSide(id) {
+  if (id === 'vp') { const v = R.vp.t || R.vp.y; return v ? profileHTML(v.rows, r => r.v, css('--f-volume'), x => num(x) + ' oz', `Today's volume profile · POC ${money(v.poc)}`, p => p >= v.val && p <= v.vah) : '<div class="empty">No data</div>'; }
+  if (id === 'delta') return R.dprof ? profileHTML(R.dprof.rows, r => r.d, v => v >= 0 ? css('--up') : css('--dn'), x => sg(x) + ' oz', 'Net delta by price (since yesterday 6 PM)', () => true) : '<div class="empty">No data</div>';
+  if (id === 'liq') return profileHTML(R.liq.rows, r => r.tot, (v, p) => p > R.c ? css('--f-positioning') : css('--f-positioning'), x => num(x) + ' oz', 'Estimated liquidation volume by price', p => R.liq.peaks.some(z => Math.abs(z.p - p) < R.liq.step));
+  if (id === 'options') { const o = LQ.flows() && LQ.flows().options; return o && o.strikes ? profileHTML(o.strikes.map(s => ({ p: s.x, coi: s.coi, poi: s.poi })), r => r.coi + r.poi, (v, p) => p >= R.c ? css('--up') : css('--dn'), x => num(x) + ' contracts', 'Open interest by strike (XAU terms)', () => true) : optMissing(); }
+  if (id === 'retail') return retailCard(true);
+  return '';
+}
+function optMissing() { const st = LQ.flows() && LQ.flows().status && LQ.flows().status.options; return `<div class="empty">Options data is not available right now.${st ? `<br><span class="faint">${esc(st.msg)}</span>` : ''}<br><br><span class="note">CBOE blocks GitHub's servers. Add a free Tradier developer token as the <b>TRADIER_TOKEN</b> repository secret to turn this on.</span></div>`; }
+function retailCard(compact) {
+  const f = LQ.flows(), rt = f && f.retail;
+  if (!rt || rt.longPct == null) return `<div class="empty">Retail positioning is not connected.<br><br><span class="note">Add <b>MYFXBOOK_EMAIL</b> and <b>MYFXBOOK_PASSWORD</b> as repository secrets (a free Myfxbook account) and the hourly job pulls the XAUUSD community outlook.</span></div>`;
+  return `<div style="padding:14px 16px"><div class="lsbar"><div style="width:${rt.longPct}%;background:var(--up)">${Math.round(rt.longPct)}% long</div><div style="width:${rt.shortPct}%;background:var(--dn)">${Math.round(rt.shortPct)}% short</div></div>
+    <table class="t" style="margin-top:12px"><tbody><tr><td>Average long entry</td><td class="r num"><b>${money(rt.avgLong)}</b> <span class="faint">${R.c > rt.avgLong ? 'in profit' : 'under water'}</span></td></tr><tr><td>Average short entry</td><td class="r num"><b>${money(rt.avgShort)}</b> <span class="faint">${R.c < rt.avgShort ? 'in profit' : 'under water'}</span></td></tr>${compact ? '' : `<tr><td>Long / short volume (lots)</td><td class="r num">${num(rt.longVol)} / ${num(rt.shortVol)}</td></tr>`}<tr><td>Updated</td><td class="r">${fmtAgo(Date.parse(rt.asof))}</td></tr></tbody></table>
+    <p class="note">Crowd read: ${rt.longPct >= 60 ? 'retail is heavily long, so the stops below their average long entry are the obvious liquidity.' : rt.shortPct >= 60 ? 'retail is heavily short, so the stops above their average short entry are the obvious liquidity.' : 'retail is fairly balanced.'}</p></div>`;
+}
+function mapExtra(id) {
+  if (id === 'adr' && R.adr) { const u = R.today ? (R.today.h - R.today.l) / R.adr : NaN; return `<div class="callout" style="margin:14px 16px">Today's range so far is <b>$${money(R.today.h - R.today.l)}</b>, ${pc(u)} of the 14-day ADR ($${money(R.adr)}). Average weekly range $${money(R.awr)}.</div>`; }
+  if (id === 'liq') return '<div class="callout" style="margin:14px 16px">Model: each 15m candle of the last 3 days is split into 50x (30%), 100x (45%) and 200x (25%) leveraged longs and shorts opened at its average price, weighted by its volume. Liquidations that price already reached are removed. Spot gold has no public liquidation feed, so treat this as an estimate.</div>';
+  return '';
+}
+P.positioning = {
+  mount(m) {
+    m.innerHTML = ptitle('Positioning', 'Who is long and short gold: COMEX futures (CFTC), the options market (GLD), retail traders (Myfxbook) and live order flow.') +
+      '<div class="grid2"><div><div class="card"><div class="hd"><h3>Retail sentiment (Myfxbook)</h3></div><div id="prt"></div></div><div class="card"><div class="hd"><h3>Order flow</h3><span class="sub">taker buy vs sell, PAXG on Binance</span></div><div class="bd flush" id="pof"></div></div></div><div><div class="card"><div class="hd"><h3>Options levels (GLD)</h3><span class="sub" id="posub"></span></div><div id="pop"></div></div></div></div>' +
+      '<div class="card"><div class="hd"><h3>COMEX gold: managed money net position</h3><span class="sub" id="pcs"></span></div><div class="bd" id="pcot"></div><div class="bd flush" id="pcott"></div></div>';
+  },
+  update() {
+    $('prt').innerHTML = retailCard(false);
+    const t = Date.now(), k = LQ.ny(t), rows = [['Since 6 PM New York', LQ.D], ['Last 4 hours', 4 * LQ.H], ['Last hour', LQ.H], ['Last 15 minutes', LQ.M15]].map(([n, span]) => {
+      let a = t - span; if (span === LQ.D) { const h = k.h >= 18 ? k.h - 18 : k.h + 6; a = t - h * LQ.H - k.mi * 60e3; }
+      const x = LQ.deltaOf(a, t); return x ? `<tr><td>${n}</td><td class="r num"><b class="${x.d > 0 ? 'up' : 'dn'}">${x.d > 0 ? 'Buyers' : 'Sellers'} ${sg(x.d)} oz</b></td><td style="width:38%"><div class="meter" style="margin:0"><i style="width:${Math.round(x.buy * 100)}%;background:${x.buy >= .5 ? 'var(--up)' : 'var(--dn)'}"></i></div><span class="faint" style="font-size:11.5px">${pc(x.buy)} of volume was buying</span></td></tr>` : `<tr><td>${n}</td><td colspan="2" class="faint">—</td></tr>`; }).join('');
+    $('pof').innerHTML = `<table class="t"><tbody>${rows}</tbody></table>`;
+    const o = LQ.flows() && LQ.flows().options;
+    $('posub').textContent = o && o.asof ? `${fmtAgo(Date.parse(o.asof))} · expiry ${o.expiry}` : '';
+    $('pop').innerHTML = o && o.callWall ? `<table class="t"><tbody>${[['Call wall', o.callWall, `${num(o.callOI)} calls at GLD ${o.callWallGLD}`, 'up'], ['Put wall', o.putWall, `${num(o.putOI)} puts at GLD ${o.putWallGLD}`, 'dn'], ['Max pain', o.maxPain, 'nearest expiry'], ['Gamma flip', o.flip, `net dealer gamma ${o.netGammaM}M`], ['Put/call open interest', null, (o.totPutOI / o.totCallOI).toFixed(2)]].map(([n, p, s, c]) => `<tr><td>${n}</td><td class="r num"><b class="${c || ''}">${p != null ? money(p) : s}</b></td><td class="faint">${p != null ? s : ''}</td></tr>`).join('')}</tbody></table>` : optMissing();
+    const C = LQ.cot();
+    if (!C) { $('pcot').innerHTML = '<div class="empty">COT data is loading or not available.</div>'; $('pcott').innerHTML = ''; return; }
+    const last = C.at(-1); $('pcs').textContent = `CFTC disaggregated, week of ${last.d}, ${C.length} weeks`;
+    $('pcot').innerHTML = cotChart(C);
+    $('pcott').innerHTML = `<table class="t"><thead><tr><th>Week</th><th class="r">Funds long</th><th class="r">Funds short</th><th class="r">Net</th><th class="r">Week change</th><th class="r">3-year percentile</th><th class="r">Open interest</th><th class="r">Swap dealers</th><th class="r">Producers</th></tr></thead><tbody>${C.slice(-8).reverse().map(r => `<tr><td>${r.d}</td><td class="r num">${num(r.mmL)}</td><td class="r num">${num(r.mmS)}</td><td class="r num"><b>${sg(r.net)}</b></td><td class="r num ${r.ch > 0 ? 'up' : r.ch < 0 ? 'dn' : ''}">${r.ch == null ? '—' : sg(r.ch)}</td><td class="r num">${pc(r.pct)}</td><td class="r num">${num(r.oi)}</td><td class="r num">${sg(r.swap)}</td><td class="r num">${sg(r.prod)}</td></tr>`).join('')}</tbody></table>`;
+  },
+};
+function cotChart(C) {
+  const W = 1000, Hh = 220, pl = 54, pr = 12, pt = 12, pb = 26, xs = i => pl + i / (C.length - 1) * (W - pl - pr), mn = Math.min(0, ...C.map(r => r.net)), mx = Math.max(...C.map(r => r.net)), ys = v => pt + (mx - v) / (mx - mn || 1) * (Hh - pt - pb);
+  const path = C.map((r, i) => `${i ? 'L' : 'M'}${xs(i).toFixed(1)},${ys(r.net).toFixed(1)}`).join(''), ticks = 4, tk = [...Array(ticks + 1)].map((_, i) => mn + (mx - mn) * i / ticks);
+  const yrs = C.map((r, i) => [r.d.slice(0, 4), i]).filter((x, i, a) => i && x[0] !== a[i - 1][0]);
+  window.__cot = { C, xs, ys, W };
+  return `<svg viewBox="0 0 ${W} ${Hh}" width="100%" style="display:block" id="cotsvg">${tk.map(v => `<line x1="${pl}" x2="${W - pr}" y1="${ys(v)}" y2="${ys(v)}" stroke="var(--grid)"/><text x="${pl - 8}" y="${ys(v) + 4}" text-anchor="end">${Math.round(v / 1000)}k</text>`).join('')}${yrs.map(([y, i]) => `<text x="${xs(i)}" y="${Hh - 6}" text-anchor="middle">${y}</text>`).join('')}<path d="${path}" fill="none" stroke="var(--accent)" stroke-width="2"/><circle cx="${xs(C.length - 1)}" cy="${ys(C.at(-1).net)}" r="4" fill="var(--accent)" stroke="var(--card)" stroke-width="2"/><line id="cotx" y1="${pt}" y2="${Hh - pb}" stroke="var(--ink3)" stroke-dasharray="3 3" style="display:none"/><rect x="${pl}" y="${pt}" width="${W - pl - pr}" height="${Hh - pt - pb}" fill="transparent" id="cothit"/></svg>`;
+}
+P.hours = {
+  mount(m) {
+    m.innerHTML = ptitle('Liquidity by hour', 'How much gold trades in each hour of the day, averaged over the past year, so you know when liquidity is thick and when moves come fast on thin books. Hours are New York time; your local time is shown alongside.') +
+      '<div class="card"><div class="hd"><h3>Average volume per hour</h3><span class="sub">PAXG/USDT, past 12 months</span></div><div class="bd" id="hv"></div></div><div class="card"><div class="hd"><h3>Average range per hour ($)</h3></div><div class="bd" id="hr"></div></div><div class="card"><div class="hd"><h3>Table</h3></div><div class="bd flush" id="ht"></div></div>';
+  },
+  update() {
+    const st = LQ.stats(); if (!st) return; const hs = st.hours, cur = LQ.ny(Date.now()).h;
+    const sessCol = h => h >= 18 || h < 2 ? 'var(--f-imbalance)' : h < 7 ? 'var(--f-structure)' : h < 12 ? 'var(--f-volume)' : h < 17 ? 'var(--f-reference)' : 'var(--line)';
+    const bars = (val, fmt) => { const W = 1000, Hh = 210, pl = 50, pb = 34, pt = 10, bw = (W - pl - 10) / 24, mx = Math.max(...hs.map(val)) || 1;
+      return `<svg viewBox="0 0 ${W} ${Hh}" width="100%" style="display:block">${[0, .5, 1].map(f => `<line x1="${pl}" x2="${W - 10}" y1="${pt + (1 - f) * (Hh - pt - pb)}" y2="${pt + (1 - f) * (Hh - pt - pb)}" stroke="var(--grid)"/><text x="${pl - 8}" y="${pt + (1 - f) * (Hh - pt - pb) + 4}" text-anchor="end">${fmt(mx * f)}</text>`).join('')}${hs.map((x, i) => { const hh = val(x) / mx * (Hh - pt - pb); return `<rect x="${pl + i * bw + 3}" y="${Hh - pb - hh}" width="${bw - 6}" height="${Math.max(1, hh)}" rx="4" fill="${sessCol(i)}" opacity="${i === cur ? 1 : .55}" data-tip="${String(i).padStart(2, '0')}:00 New York · ${fmt(val(x))}"/><text x="${pl + i * bw + bw / 2}" y="${Hh - pb + 15}" text-anchor="middle" style="${i === cur ? 'font-weight:700;fill:var(--ink)' : ''}">${i}</text>`; }).join('')}<text x="${pl}" y="${Hh - 3}">Hour (New York) · bright bar = now</text></svg>`; };
+    $('hv').innerHTML = bars(x => x.vol, v => num(v)) + '<div class="legend" style="padding:8px 0 0;border:0"><span><span class="sw" style="background:var(--f-imbalance)"></span>Asia 6 PM–2 AM</span><span><span class="sw" style="background:var(--f-structure)"></span>London 2–7 AM</span><span><span class="sw" style="background:var(--f-volume)"></span>New York AM 7 AM–12 PM</span><span><span class="sw" style="background:var(--f-reference)"></span>New York PM 12–5 PM</span><span><span class="sw" style="background:var(--line)"></span>Maintenance hour</span></div>';
+    $('hr').innerHTML = bars(x => x.range, v => '$' + v.toFixed(1));
+    const mxv = Math.max(...hs.map(x => x.vol)), now = Date.now(), offH = h => { const d = new Date(now); const p = LQ.ny(now); const diff = h - p.h; return fLoc.format(new Date(now + diff * 36e5 - p.mi * 6e4)); };
+    $('ht').innerHTML = `<table class="t"><thead><tr><th>New York</th><th>Your time (${esc(tzName)})</th><th>Session</th><th class="r">Avg volume</th><th style="width:30%">Liquidity</th><th class="r">Avg range</th></tr></thead><tbody>${hs.map(x => `<tr class="${x.h === cur ? 'price' : ''}"><td>${String(x.h).padStart(2, '0')}:00</td><td>${offH(x.h)}</td><td>${x.h === 17 ? 'Maintenance' : SESS[LQ.sessOf(Date.UTC(2026, 0, 6, (x.h + 5) % 24))]}</td><td class="r num">${num(x.vol)}</td><td><div class="meter" style="margin:0"><i style="width:${Math.round(x.vol / mxv * 100)}%"></i></div></td><td class="r num">$${x.range.toFixed(2)}</td></tr>`).join('')}</tbody></table>`;
+  },
+};
+P.about = {
+  mount(m) {
+    m.innerHTML = ptitle('How it works', 'What each map is, where the data comes from and how the odds are measured.') +
+      `<div class="card"><div class="hd"><h3>The 13 maps</h3></div><div class="bd flush"><table class="t"><tbody>${MAPS.map(x => `<tr><td style="white-space:nowrap;vertical-align:top"><a href="#/map/${x.id}" style="color:var(--ink);display:inline-flex;gap:8px;align-items:center;font-weight:600">${sw(x.id)}${esc(x.name)}</a></td><td class="note">${esc(x.desc)}</td></tr>`).join('')}</tbody></table></div></div>` +
+      `<div class="card"><div class="hd"><h3>Data and odds</h3></div><div class="bd note"><p><b>Prices.</b> Candles are PAXG/USDT from Binance's public market data (1h for a year, 15m for about 10 days, 5m for about 3 days), shifted onto XAU/USD spot using gold-api.com so every level is in spot terms. The live price streams from Binance trades.</p><p><b>"Hit in 1h / 4h".</b> For every hour of the past year, the site measured how far price travelled above and below the hour's close during the next 1 and 4 hours, in units of the 1h ATR, separately for Asia, London, New York AM and New York PM. A level's chance is the share of past hours in the current session where price travelled at least that far. It is a base rate by distance, the same for every map, so compare it with how many maps agree on the level.</p><p><b>Positioning.</b> A GitHub Action runs every hour on weekdays (<code>scripts/flows.cjs</code>) and saves CFTC Commitments of Traders for COMEX gold, the GLD option chain (CBOE, or Tradier with a <code>TRADIER_TOKEN</code> secret) and the Myfxbook community outlook (with <code>MYFXBOOK_EMAIL</code> / <code>MYFXBOOK_PASSWORD</code> secrets) to <code>data/flows.json</code>.</p><p><b>Confluence.</b> Untaken levels from every map within 0.15 ATR of each other are merged. The score is how many different maps put a level there.</p><p>Statistics and indicator levels only. Not financial advice.</p></div></div>`;
+  },
+  update() {},
+};
+
+/* ---------- routing and loop ---------- */
+function route() {
+  if (!R) return; const h = location.hash.replace(/^#\/?/, ''), [name, arg] = h.split('/');
+  const key = name === 'map' ? 'map' : name === 'cot' ? 'positioning' : P[name] ? name : 'overview';
+  const m = $('main'); page = P[key]; page.mount(m, arg); if (page === P[key] && $('main').innerHTML) { try { page.update(); } catch (e) { console.error(e); } }
+  sidebar(); window.scrollTo(0, 0);
+}
+function recompute() { R = LQ.compute(); Z = LQ.confluence(R); }
+function update() { recompute(); header(); sidebar(); try { page && page.update(); } catch (e) { console.error(e); } }
+
+let ws = null, lastPaint = 0, wsTries = 0;
+function openWS() {
+  try { ws = new WebSocket('wss://stream.binance.com:9443/ws/paxgusdt@aggTrade'); } catch (e) { return; }
+  ws.onmessage = ev => { const j = JSON.parse(ev.data), p = +j.p; if (!isFinite(p)) return; LQ.tick(p); $('live').innerHTML = '<span class="dot"></span>Live'; const now = Date.now();
+    if (now - lastPaint > 1000) { lastPaint = now; const c = LQ.S.m5.bars.at(-1).c; $('px').textContent = money(c); if (lastPx != null) $('px').style.color = c > lastPx ? '#5fe39a' : c < lastPx ? '#ff8a8a' : ''; lastPx = c; if (page && page.ch) page.ch.live(); } };
+  ws.onclose = () => { $('live').innerHTML = '<span class="dot" style="background:#f5c542"></span>Polling'; setTimeout(openWS, Math.min(30e3, 3e3 * ++wsTries)); };
+  ws.onerror = () => { try { ws.close(); } catch (e) { } };
+}
+$('theme').onclick = () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.setItem('lq-theme', t); themeLabel(); route(); };
+const themeLabel = () => { $('theme').textContent = document.documentElement.dataset.theme === 'dark' ? 'Light mode' : 'Dark mode'; }; themeLabel();
+document.addEventListener('mousemove', e => {
+  const t = e.target.closest && e.target.closest('[data-tip]'), tip = $('tip');
+  if (t) { tip.textContent = t.dataset.tip; tip.style.display = 'block'; tip.style.left = e.clientX + 12 + 'px'; tip.style.top = e.clientY + 12 + 'px'; return; }
+  if (e.target.id === 'cothit' && window.__cot) { const { C, xs } = window.__cot, svg = e.target.ownerSVGElement, pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY; const x = pt.matrixTransform(svg.getScreenCTM().inverse()).x;
+    let i = 0, bd = Infinity; C.forEach((_, j) => { const d = Math.abs(xs(j) - x); if (d < bd) { bd = d; i = j; } }); const r = C[i], l = svg.querySelector('#cotx'); l.setAttribute('x1', xs(i)); l.setAttribute('x2', xs(i)); l.style.display = '';
+    tip.innerHTML = `${r.d} · net <b>${sg(r.net)}</b> · ${pc(r.pct)} pct`; tip.style.display = 'block'; tip.style.left = e.clientX + 12 + 'px'; tip.style.top = e.clientY + 12 + 'px'; return; }
+  tip.style.display = 'none';
+});
+window.addEventListener('hashchange', route);
+
+LQ.boot(f => { const b = $('lbar'); if (b) b.style.width = Math.round(f * 100) + '%'; }).then(() => {
+  recompute(); header(); route(); openWS();
+  setInterval(update, 5000);
+  setInterval(() => LQ.refresh().catch(() => { $('live').innerHTML = '<span class="dot" style="background:#f06464"></span>Reconnecting'; }), 30e3);
+  setInterval(() => LQ.spot(), 60e3);
+  setInterval(() => LQ.loadFlows(), 15 * 60e3);
+}).catch(e => { $('main').innerHTML = `<div class="load"><div><b>Could not load gold prices.</b><br><span class="note">${esc(e.message || e)}. The Binance market-data feed may be blocked on this network; try another network or a VPN.</span></div></div>`; });
+})();

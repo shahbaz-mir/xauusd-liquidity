@@ -1,0 +1,328 @@
+/* Gold liquidity engine: data loading and every liquidity map, in XAU/USD spot terms.
+   Candles: Binance PAXG/USDT (public, no key), shifted onto XAU/USD spot with gold-api.com.
+   Positioning: data/flows.json (CFTC COT, GLD options, Myfxbook retail), refreshed hourly by GitHub Actions. */
+(function () {
+'use strict';
+const H = 3600e3, M15 = 900e3, M5 = 300e3, D = 864e5;
+const HOSTS = ['https://data-api.binance.vision', 'https://api.binance.com', 'https://api1.binance.com'];
+let host = 0;
+
+/* ---------- New York time ---------- */
+const fNY = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+const offC = new Map();
+function ny(ms) { const o = {}; for (const p of fNY.formatToParts(ms)) o[p.type] = p.value; return { y: +o.year, m: +o.month, d: +o.day, h: +o.hour, mi: +o.minute }; }
+function off(ms) { const k = Math.floor(ms / H); if (offC.has(k)) return offC.get(k); const p = ny(ms); const v = Date.UTC(p.y, p.m - 1, p.d, p.h, p.mi) - Math.floor(ms / 60000) * 60000; offC.set(k, v); return v; }
+const keyOf = ms => { const p = ny(ms); return Date.UTC(p.y, p.m - 1, p.d); };
+const addD = (k, n) => k + n * D, wd = k => new Date(k).getUTCDay();
+function at(k, h) { const t0 = k + h * H; const t = t0 - off(t0); return t0 - off(t); } // NY wall-clock hour h on day k -> UTC ms
+function prevTD(k) { do { k = addD(k, -1); } while (wd(k) === 0 || wd(k) === 6); return k; }
+// trading day = 6 PM New York the evening before until 5 PM
+function tradeDay(T) { const p = ny(T); let k = keyOf(T); if (p.h >= 18) k = addD(k, 1); while (wd(k) === 0 || wd(k) === 6) k = addD(k, 1); return k; }
+const SESS = ['Asia', 'London', 'New York AM', 'New York PM'];
+const sessOf = T => { const h = ny(T).h; return h >= 18 || h < 2 ? 0 : h < 7 ? 1 : h < 12 ? 2 : 3; };
+
+/* ---------- data ---------- */
+async function kl(sym, int, limit, end) {
+  let err;
+  for (let n = 0; n < HOSTS.length; n++) {
+    const h = HOSTS[(host + n) % HOSTS.length];
+    try {
+      const r = await fetch(`${h}/api/v3/klines?symbol=${sym}&interval=${int}&limit=${limit}` + (end ? `&endTime=${end}` : ''));
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json(); host = (host + n) % HOSTS.length;
+      return j.map(a => ({ t: +a[0], o: +a[1], h: +a[2], l: +a[3], c: +a[4], v: +a[5], tb: +a[9] }));
+    } catch (e) { err = e; }
+  }
+  throw err;
+}
+async function hist(int, batches, cb) {
+  let out = [], end;
+  for (let i = 0; i < batches; i++) { const b = await kl('PAXGUSDT', int, 1000, end); if (!b.length) break; out = b.concat(out.filter(x => x.t > b[b.length - 1].t)); end = b[0].t - 1; cb && cb(); }
+  return out;
+}
+function merge(a, b) { if (!a || !a.length) return b; const m = new Map(a.map((x, i) => [x.t, i])); const r = a.slice(); for (const x of b) { m.has(x.t) ? r[m.get(x.t)] = x : r.push(x); } return r.sort((p, q) => p.t - q.t); }
+
+/* ---------- series helpers ---------- */
+function series(bars, tf) {
+  const atr = []; let tr = 0;
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i], t = i ? Math.max(b.h - b.l, Math.abs(b.h - bars[i - 1].c), Math.abs(b.l - bars[i - 1].c)) : b.h - b.l;
+    tr = i < 14 ? (tr * i + t) / (i + 1) : (tr * 13 + t) / 14; atr.push(tr);
+  }
+  return { bars, tf, atr };
+}
+function firstAt(S, t) { const B = S.bars; let lo = 0, hi = B.length; while (lo < hi) { const m = (lo + hi) >> 1; B[m].t < t ? lo = m + 1 : hi = m; } return lo < B.length ? lo : -1; }
+function lastClosed(S, T) { const b = S.bars; let lo = 0, hi = b.length - 1, r = -1; while (lo <= hi) { const m = (lo + hi) >> 1; if (b[m].t + S.tf <= T) { r = m; lo = m + 1; } else hi = m - 1; } return r; }
+// aggregate bars that start in [a, b) (open bars included, so live levels move with price)
+function agg(S, a, b) {
+  const B = S.bars; let i = firstAt(S, a); if (i < 0) return null;
+  let o = null, c = null, h = -Infinity, l = Infinity, v = 0, tb = 0, pv = 0, pv2 = 0, n = 0;
+  for (; i < B.length && B[i].t < b; i++) { const x = B[i], tp = (x.h + x.l + x.c) / 3; if (o === null) o = x.o; c = x.c; h = Math.max(h, x.h); l = Math.min(l, x.l); v += x.v; tb += x.tb; pv += tp * x.v; pv2 += tp * tp * x.v; n++; }
+  return n ? { o, c, h, l, v, tb, pv, pv2, n } : null;
+}
+// first time after t0 that price traded through p (side +1 above, -1 below)
+function takenAfter(S, p, side, t0) { const B = S.bars; for (let i = Math.max(0, firstAt(S, t0)); i >= 0 && i < B.length; i++) { if (B[i].t < t0) continue; if (side > 0 ? B[i].h > p : B[i].l < p) return { t: B[i].t, swept: side > 0 ? B[i].c < p : B[i].c > p }; } return null; }
+
+/* ---------- state ---------- */
+const raw = {}, S = {}; let spotOff = 0, spotOk = false, flows = null, flowsSrc = '';
+const shift = bars => bars.map(b => ({ ...b, o: b.o + spotOff, h: b.h + spotOff, l: b.l + spotOff, c: b.c + spotOff }));
+function rebuild() { S.h1 = series(shift(raw.h1), H); S.m15 = series(shift(raw.m15), M15); S.m5 = series(shift(raw.m5), M5); }
+async function spot() { // XAU/USD spot: gold-api.com, else the Binance XAUUSDT perpetual's index price
+  const src = [async () => +(await (await fetch('https://api.gold-api.com/price/XAU')).json()).price,
+    async () => +(await (await fetch('https://fapi.binance.com/fapi/v1/premiumIndex?symbol=XAUUSDT')).json()).indexPrice];
+  const last = raw.m5 && raw.m5.length ? raw.m5.at(-1).c : raw.h1.at(-1).c;
+  for (const f of src) { try { const px = await f(), o = px - last; if (px > 0 && isFinite(o) && Math.abs(o) < last * .02) { spotOff = o; spotOk = true; return; } } catch (e) { } }
+}
+async function loadFlows() {
+  const urls = ['data/flows.json', 'https://raw.githubusercontent.com/shahbaz-mir/xauusd-ny-session/main/log/flows.json'];
+  let best = null;
+  for (const u of urls) { try { const r = await fetch(u, { cache: 'no-store' }); if (!r.ok) continue; const j = await r.json(); if (!best || Date.parse(j.updated) > Date.parse(best.j.updated)) best = { j, u }; } catch (e) { } }
+  if (best) { flows = best.j; flowsSrc = best.u; }
+  return flows;
+}
+async function boot(progress) {
+  let done = 0; const tot = 11, tick = () => progress && progress(++done / tot);
+  const [h1, m15, m5] = await Promise.all([hist('1h', 9, tick), (async () => { const x = await kl('PAXGUSDT', '15m', 1000); tick(); return x; })(), (async () => { const x = await kl('PAXGUSDT', '5m', 1000); tick(); return x; })()]);
+  raw.h1 = h1; raw.m15 = m15; raw.m5 = m5;
+  await Promise.all([spot(), loadFlows()]);
+  rebuild(); stats();
+}
+async function refresh() {
+  const [h1, m15, m5] = await Promise.all([kl('PAXGUSDT', '1h', 3), kl('PAXGUSDT', '15m', 3), kl('PAXGUSDT', '5m', 3)]);
+  raw.h1 = merge(raw.h1, h1); raw.m15 = merge(raw.m15, m15); raw.m5 = merge(raw.m5, m5); rebuild();
+}
+function tick(px) { // live price from the trade stream: update the forming 5m/15m/1h candles
+  const p = px - spotOff, now = Date.now();
+  for (const [k, tf] of [['m5', M5], ['m15', M15], ['h1', H]]) {
+    const a = raw[k]; if (!a || !a.length) continue; const t = Math.floor(now / tf) * tf; let b = a.at(-1);
+    if (b.t < t) { b = { t, o: b.c, h: b.c, l: b.c, c: b.c, v: 0, tb: 0 }; a.push(b); }
+    if (b.t === t) { b.c = p; b.h = Math.max(b.h, p); b.l = Math.min(b.l, p); }
+  }
+  rebuild();
+}
+
+/* ---------- probability of a touch: measured on every hour of the past year ---------- */
+// excursion of the next 1 and 4 hours beyond the hour's close, in 1h ATR, by session
+let ST = null;
+function stats() {
+  const G = S.h1, B = G.bars, ex = SESS.map(() => ({ u1: [], d1: [], u4: [], d4: [] }));
+  for (let i = 30; i < B.length - 4; i++) {
+    const c = B[i].c, a = G.atr[i]; if (!(a > 0)) continue; const e = ex[sessOf(B[i].t + H)];
+    e.u1.push((B[i + 1].h - c) / a); e.d1.push((c - B[i + 1].l) / a);
+    let h = -Infinity, l = Infinity; for (let q = 1; q <= 4; q++) { h = Math.max(h, B[i + q].h); l = Math.min(l, B[i + q].l); }
+    e.u4.push((h - c) / a); e.d4.push((c - l) / a);
+  }
+  ex.forEach(e => Object.values(e).forEach(a => a.sort((x, y) => x - y)));
+  // liquidity by hour of the New York day (the Myfxbook-style liquidity view)
+  const hr = [...Array(24)].map(() => ({ v: 0, r: 0, n: 0 })), from = Date.now() - 365 * D;
+  for (const b of B) { if (b.t < from) continue; const h = ny(b.t).h, x = hr[h]; x.v += b.v; x.r += b.h - b.l; x.n++; }
+  ST = { ex, hours: hr.map((x, h) => ({ h, vol: x.n ? x.v / x.n : 0, range: x.n ? x.r / x.n : 0, n: x.n })), n: ex.reduce((t, e) => t + e.u1.length, 0) };
+}
+const geFrac = (a, x) => { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; a[m] < x ? lo = m + 1 : hi = m; } return a.length ? (a.length - lo) / a.length : NaN; };
+function chance(dATR, side, hours = 1, T = Date.now()) { if (!ST) return NaN; const e = ST.ex[sessOf(T)]; return geFrac(side > 0 ? e[hours === 1 ? 'u1' : 'u4'] : e[hours === 1 ? 'd1' : 'd4'], dATR); }
+
+/* ---------- swings, equal highs/lows, FVGs ---------- */
+function swingsOf(Sr, from, L = 2) {
+  const B = Sr.bars, out = [], j1 = B.length - 2; let j0 = Math.max(firstAt(Sr, from), L); if (j0 < 0) return out;
+  for (let j = j0; j <= j1 - L + 1 && j + L < B.length; j++) {
+    let hi = true, lo = true;
+    for (let q = 1; q <= L; q++) { if (!(B[j].h > B[j - q].h && B[j].h >= B[j + q].h)) hi = false; if (!(B[j].l < B[j - q].l && B[j].l <= B[j + q].l)) lo = false; }
+    if (hi) out.push({ side: 1, p: B[j].h, t: B[j].t, j }); if (lo) out.push({ side: -1, p: B[j].l, t: B[j].t, j });
+  }
+  for (const s of out) { const tk = takenAfter(Sr, s.p, s.side, B[s.j + 1].t); if (tk) { s.taken = tk.t; s.swept = tk.swept; } }
+  return out;
+}
+function eqOf(sw, tol) {
+  const out = [];
+  [1, -1].forEach(sd => { const a = sw.filter(s => s.side === sd && !s.taken).sort((x, y) => x.p - y.p); for (let i = 1; i < a.length; i++) if (a[i].p - a[i - 1].p <= tol) { out.push({ side: sd, p: sd > 0 ? Math.max(a[i].p, a[i - 1].p) : Math.min(a[i].p, a[i - 1].p), t: Math.max(a[i].t, a[i - 1].t), n: 2 }); i++; } });
+  return out;
+}
+function fvgOf(Sr, from) {
+  const B = Sr.bars, out = []; let j0 = firstAt(Sr, from); if (j0 < 0) return out;
+  for (let i = Math.max(j0, 2); i < B.length - 1; i++) {
+    let g = null; if (B[i - 2].h < B[i].l) g = { d: 1, lo: B[i - 2].h, hi: B[i].l }; else if (B[i - 2].l > B[i].h) g = { d: -1, lo: B[i].h, hi: B[i - 2].l };
+    if (!g) continue; g.ce = (g.lo + g.hi) / 2; g.t = B[i - 1].t; let f = false, part = false;
+    for (let q = i + 1; q < B.length; q++) { if (B[q].l <= g.ce && B[q].h >= g.ce) { f = true; break; } if (g.d > 0 ? B[q].l < g.hi : B[q].h > g.lo) part = true; }
+    if (!f) { g.part = part; out.push(g); }
+  }
+  return out;
+}
+function gapAt(G, tc, to) { // close of the bar ending at tc vs the open at to; midpoint (CE) untouched = magnet
+  const i = lastClosed(G, tc), j = firstAt(G, to); if (i < 0 || j < 0) return null;
+  const c = G.bars[i].c, o = G.bars[j].o, hi = Math.max(c, o), lo = Math.min(c, o), ce = (hi + lo) / 2;
+  const r = agg(G, G.bars[j].t, Infinity), touched = r ? r.h >= ce && r.l <= ce : false; return { hi, lo, ce, touched, t: G.bars[j].t };
+}
+// volume profile from candles: POC, VAH, VAL (70%) and the histogram
+function vprof(Sr, a0, a1, step = 1) {
+  const j0 = firstAt(Sr, a0); if (j0 < 0) return null; const m = new Map(); let any = false;
+  for (let j = j0; j < Sr.bars.length && Sr.bars[j].t < a1; j++) {
+    const b = Sr.bars[j], lo = Math.floor(b.l / step), hi = Math.ceil(b.h / step), n = Math.max(hi - lo, 1), dv = (2 * b.tb - b.v) / n;
+    for (let x = lo; x <= Math.max(lo, hi - 1); x++) { const c = m.get(x) || { v: 0, d: 0 }; c.v += b.v / n; c.d += dv; m.set(x, c); any = true; }
+  }
+  if (!any) return null; const ks = [...m.keys()].sort((x, y) => x - y); let tot = 0, pi = 0;
+  ks.forEach((x, i) => { tot += m.get(x).v; if (m.get(x).v > m.get(ks[pi]).v) pi = i; });
+  let lo = pi, hi = pi, acc = m.get(ks[pi]).v;
+  while (acc < tot * .7 && (lo > 0 || hi < ks.length - 1)) { const dl = lo > 0 ? m.get(ks[lo - 1]).v : -1, dh = hi < ks.length - 1 ? m.get(ks[hi + 1]).v : -1; if (dh >= dl) { hi++; acc += dh; } else { lo--; acc += dl; } }
+  return { poc: (ks[pi] + .5) * step, vah: (ks[hi] + 1) * step, val: ks[lo] * step, rows: ks.map(x => ({ p: (x + .5) * step, v: m.get(x).v, d: m.get(x).d })), step };
+}
+
+/* ---------- the maps ---------- */
+const MAPS = [
+  { id: 'pools', name: 'Session pools (ICT)', short: 'ICT', fam: 'structure', desc: 'Previous day, week and month highs and lows, the Asian and London ranges, the New York AM range and the day\'s opens. Stops of traders who are long or short gather just beyond these extremes, so price is often drawn to them first (buy-side liquidity above, sell-side below).' },
+  { id: 'swings', name: 'Swing & equal highs/lows', short: 'Swing', fam: 'structure', desc: 'Untaken swing highs and lows on 1h, 15m and 5m, plus equal highs and equal lows (two swings at almost the same price). Equal highs/lows are "clean" liquidity: obvious stop clusters that often get run. A swept level is one price traded through and closed back inside.' },
+  { id: 'fvg', name: 'Fair value gaps (FVG)', short: 'FVG', fam: 'imbalance', desc: 'Three-candle imbalances on 1h and 15m whose midpoint (consequent encroachment, CE) has not been traded yet. Price tends to return to rebalance them. Shown as zones; the line is the CE.' },
+  { id: 'gaps', name: 'Opening gaps (NDOG / NWOG)', short: 'Gap', fam: 'imbalance', desc: 'New Day Opening Gap: the 5 PM close to the 6 PM open each evening. New Week Opening Gap: Friday close to Sunday open, last 5 weeks. The midpoint of an untouched gap acts as a magnet.' },
+  { id: 'vp', name: 'Volume profile', short: 'VP', fam: 'volume', desc: 'Where the most volume traded: point of control (POC) and the value area high/low (70% of volume) for yesterday, today and this week. Low-volume areas get crossed fast; the POC and value edges attract and hold price.' },
+  { id: 'vwap', name: 'VWAP & bands', short: 'VWAP', fam: 'volume', desc: 'Volume-weighted average price of the session (from 6 PM New York) with 1 and 2 standard deviation bands, and the weekly and monthly VWAP. Institutions benchmark fills to VWAP, so price keeps coming back to it.' },
+  { id: 'pivots', name: 'Pivot points', short: 'Pivot', fam: 'reference', desc: 'Daily classic, Fibonacci and Camarilla pivots from yesterday\'s high, low and close, plus the weekly classic pivot. Widely watched, so orders cluster on them.' },
+  { id: 'round', name: 'Round numbers', short: '$', fam: 'reference', desc: 'Big figures ($100), half figures ($50) and quarters ($25) near price. Retail stops, take-profits and option strikes cluster on round prices.' },
+  { id: 'adr', name: 'ADR / ATR range', short: 'ADR', fam: 'reference', desc: 'Average daily range (14 days) projected from today\'s low and high, and the average weekly range from this week\'s extremes. When price has already travelled a full ADR, the far side of the range is usually where the day ends.' },
+  { id: 'liq', name: 'Liquidation clusters (est.)', short: 'Liq', fam: 'positioning', desc: 'An estimate in the style of crypto liquidation heatmaps: every 15m candle of the last 3 days is treated as leveraged positions opened at its average price (50x, 100x, 200x), and their liquidation prices are added up by volume. Clusters price has not reached yet are where forced closing would add fuel. A model, not real broker data.' },
+  { id: 'delta', name: 'Order flow (delta)', short: 'Delta', fam: 'volume', desc: 'Taker buy minus taker sell volume (PAXG on Binance) spread across each candle\'s range, for today\'s and yesterday\'s session. Prices with the heaviest net buying or selling are where aggressive traders are positioned and defend.' },
+  { id: 'options', name: 'Options levels (GLD)', short: 'Opt', fam: 'positioning', desc: 'From the GLD option chain converted to XAU/USD: call wall and put wall (largest open interest), max pain for the nearest expiry, and the gamma flip where dealer hedging changes from damping to amplifying moves.' },
+  { id: 'retail', name: 'Retail positioning', short: 'Retail', fam: 'positioning', desc: 'Myfxbook community outlook for XAUUSD: the share of retail traders long and short and their average entry prices. Average entry prices are where retail breaks even or gets stopped, a classic liquidity target. Retail crowding is usually read contrarian.' },
+];
+const MAP = Object.fromEntries(MAPS.map(m => [m.id, m]));
+
+function compute(T = Date.now()) {
+  const G = S.h1, F = S.m15, V = S.m5; if (!G || !G.bars.length) return null;
+  const c = V.bars.at(-1).c, a = G.atr[G.bars.length - 2] || G.atr.at(-1), a15 = F.atr[F.bars.length - 2], a5 = V.atr[V.bars.length - 2];
+  const k = tradeDay(T), pk = prevTD(k), so = at(addD(k, -1), 18), L = [];
+  const fine = (t0) => t0 >= V.bars[0].t ? V : t0 >= F.bars[0].t ? F : G;
+  const add = (map, o) => { if (o.p == null || !isFinite(o.p)) return; if (o.status == null) { if (o.t0 != null && o.side) { const tk = takenAfter(fine(o.t0), o.p, o.side, o.t0); o.status = tk ? (tk.swept ? 'swept' : 'taken') : 'live'; o.tt = tk && tk.t; } else o.status = 'live'; } L.push({ map, ...o }); };
+
+  // ICT session pools
+  const pd = agg(G, at(addD(pk, -1), 18), at(pk, 17)), dw = wd(k);
+  const wk0 = addD(k, -((dw + 6) % 7)), pwk = addD(wk0, -7); // Monday of this week and the last one
+  const pw = agg(G, at(addD(pwk, -1), 18), at(addD(pwk, 4), 17));
+  const pkp = ny(T), mStart = Date.UTC(pkp.y, pkp.m - 1, 1), pmStart = Date.UTC(pkp.m === 1 ? pkp.y - 1 : pkp.y, pkp.m === 1 ? 11 : pkp.m - 2, 1);
+  const pm = agg(G, at(pmStart, 0), at(mStart, 0));
+  const asia = agg(G, at(addD(k, -1), 20), Math.min(T, at(k, 0))), lon = T > at(k, 2) ? agg(G, at(k, 2), Math.min(T, at(k, 5))) : null, nyam = T > at(k, 7) ? agg(G, at(k, 7), Math.min(T, at(k, 10))) : null;
+  if (pd) { add('pools', { kind: 'Previous day high', short: 'PDH', p: pd.h, side: 1, t0: so, w: 2 }); add('pools', { kind: 'Previous day low', short: 'PDL', p: pd.l, side: -1, t0: so, w: 2 }); }
+  if (pw) { add('pools', { kind: 'Previous week high', short: 'PWH', p: pw.h, side: 1, t0: at(addD(wk0, -1), 18), w: 2 }); add('pools', { kind: 'Previous week low', short: 'PWL', p: pw.l, side: -1, t0: at(addD(wk0, -1), 18), w: 2 }); }
+  if (pm) { add('pools', { kind: 'Previous month high', short: 'PMH', p: pm.h, side: 1, t0: at(mStart, 0), w: 2 }); add('pools', { kind: 'Previous month low', short: 'PML', p: pm.l, side: -1, t0: at(mStart, 0), w: 2 }); }
+  if (asia && T > at(k, 0)) { add('pools', { kind: 'Asian high (8 PM–12 AM)', short: 'Asia H', p: asia.h, side: 1, t0: at(k, 0), w: 1.5 }); add('pools', { kind: 'Asian low (8 PM–12 AM)', short: 'Asia L', p: asia.l, side: -1, t0: at(k, 0), w: 1.5 }); }
+  if (lon && T > at(k, 5)) { add('pools', { kind: 'London high (2–5 AM)', short: 'Ldn H', p: lon.h, side: 1, t0: at(k, 5), w: 1.5 }); add('pools', { kind: 'London low (2–5 AM)', short: 'Ldn L', p: lon.l, side: -1, t0: at(k, 5), w: 1.5 }); }
+  if (nyam && T > at(k, 10)) { add('pools', { kind: 'New York AM high (7–10 AM)', short: 'NYAM H', p: nyam.h, side: 1, t0: at(k, 10), w: 1.5 }); add('pools', { kind: 'New York AM low (7–10 AM)', short: 'NYAM L', p: nyam.l, side: -1, t0: at(k, 10), w: 1.5 }); }
+  const mo = G.bars[firstAt(G, at(k, 0))], dop = G.bars[firstAt(G, so)], wop = G.bars[firstAt(G, at(addD(wk0, -1), 18))];
+  if (mo && mo.t <= T) add('pools', { kind: 'Midnight open', short: 'MO', p: mo.o, ref: 1, w: 1 });
+  if (dop) add('pools', { kind: 'Daily open (6 PM)', short: 'DO', p: dop.o, ref: 1, w: 1 });
+  if (wop) add('pools', { kind: 'Weekly open', short: 'WO', p: wop.o, ref: 1, w: 1 });
+
+  // swings and equal highs/lows
+  const sw1 = swingsOf(G, T - 5 * D), sw15 = swingsOf(F, T - 3 * D), sw5 = swingsOf(V, T - D);
+  { const seen = new Map(); // the same swing on several timeframes becomes one level named after the highest one
+    for (const [tf, sw, w] of [['1h', sw1, 1.5], ['15m', sw15, 1], ['5m', sw5, .5]]) sw.forEach(s => {
+      const key = s.side + ':' + s.p.toFixed(2), o = seen.get(key); if (o) { o.also.push(tf); o.kind = `${o.tf} swing ${s.side > 0 ? 'high' : 'low'} (also ${o.also.join(', ')})`; o.w += .3; return; }
+      const l = { kind: `${tf} swing ${s.side > 0 ? 'high' : 'low'}`, short: `${tf} ${s.side > 0 ? 'SH' : 'SL'}`, p: s.p, side: s.side, tf, t: s.t, status: s.taken ? (s.swept ? 'swept' : 'taken') : 'live', tt: s.taken, w, also: [] };
+      seen.set(key, l); });
+    seen.forEach(l => add('swings', l)); }
+  eqOf(sw1, .12 * a).forEach(e => add('swings', { kind: `1h equal ${e.side > 0 ? 'highs' : 'lows'}`, short: `1h ${e.side > 0 ? 'EQH' : 'EQL'}`, p: e.p, side: e.side, tf: '1h', t: e.t, status: 'live', eq: 1, w: 2.5 }));
+  eqOf(sw15, .15 * a15).forEach(e => add('swings', { kind: `15m equal ${e.side > 0 ? 'highs' : 'lows'}`, short: `15m ${e.side > 0 ? 'EQH' : 'EQL'}`, p: e.p, side: e.side, tf: '15m', t: e.t, status: 'live', eq: 1, w: 2 }));
+  eqOf(sw5, .15 * a5).forEach(e => add('swings', { kind: `5m equal ${e.side > 0 ? 'highs' : 'lows'}`, short: `5m ${e.side > 0 ? 'EQH' : 'EQL'}`, p: e.p, side: e.side, tf: '5m', t: e.t, status: 'live', eq: 1, w: 1 }));
+
+  // FVGs
+  for (const [tf, Sr, from] of [['1h', G, T - 10 * D], ['15m', F, T - 3 * D]]) fvgOf(Sr, from).forEach(g => add('fvg', { kind: `${tf} ${g.d > 0 ? 'bullish' : 'bearish'} FVG`, short: `${tf} ${g.d > 0 ? 'Bull' : 'Bear'} FVG`, p: g.ce, lo: g.lo, hi: g.hi, tf, t: g.t, status: 'live', part: g.part, w: tf === '1h' ? 1.5 : 1, dir: g.d }));
+
+  // opening gaps
+  { const nd = []; let f = k; for (let n = 0; n < 8 && nd.length < 5; n++) { if (wd(f) !== 1) { const g = gapAt(G, at(addD(f, -1), 17), at(addD(f, -1), 18)); if (g && g.hi - g.lo > .02 * a && g.t <= T) nd.push(g); } f = prevTD(f); }
+    nd.forEach((g, i) => add('gaps', { kind: i === 0 && g.t >= so ? 'NDOG today' : 'NDOG ' + fmtDay(g.t), short: 'NDOG', p: g.ce, lo: g.lo, hi: g.hi, t: g.t, status: g.touched ? 'taken' : 'live', w: 1.5 }));
+    const nw = []; let ff = k; for (let n = 0; n < 45 && nw.length < 5; n++) { ff = addD(ff, -1); if (wd(ff) === 5 && at(addD(ff, 2), 18) < T) { const g = gapAt(G, at(ff, 17), at(addD(ff, 2), 18)); if (g && g.hi - g.lo > .02 * a) nw.push(g); } }
+    nw.forEach(g => add('gaps', { kind: 'NWOG ' + fmtDay(g.t), short: 'NWOG', p: g.ce, lo: g.lo, hi: g.hi, t: g.t, status: g.touched ? 'taken' : 'live', w: 2 })); }
+
+  // volume profile
+  const vpY = vprof(F, at(addD(pk, -1), 18), at(pk, 17)), vpT = vprof(F, so, T + M15), vpW = vprof(F.bars[0].t <= at(addD(wk0, -1), 18) ? F : G, at(addD(wk0, -1), 18), T + H);
+  for (const [n, v] of [['Yesterday', vpY], ['Today', vpT], ['This week', vpW]]) if (v) {
+    const s = n === 'Yesterday' ? 'Y' : n === 'Today' ? 'T' : 'W';
+    add('vp', { kind: `${n} POC`, short: `${s} POC`, p: v.poc, ref: 1, w: 1.5 }); add('vp', { kind: `${n} VAH`, short: `${s} VAH`, p: v.vah, ref: 1, w: 1 }); add('vp', { kind: `${n} VAL`, short: `${s} VAL`, p: v.val, ref: 1, w: 1 });
+  }
+
+  // VWAP
+  const vw = (a0) => { const x = agg(G, a0, Infinity); if (!x || !(x.v > 0)) return null; const m = x.pv / x.v; return { m, sd: Math.sqrt(Math.max(x.pv2 / x.v - m * m, 0)) }; };
+  const vs = (() => { const x = agg(F, so, Infinity); if (!x || !(x.v > 0)) return null; const m = x.pv / x.v; return { m, sd: Math.sqrt(Math.max(x.pv2 / x.v - m * m, 0)) }; })();
+  if (vs) { add('vwap', { kind: 'Session VWAP', short: 'VWAP', p: vs.m, ref: 1, w: 1.5 }); if (vs.sd > 0) [1, 2].forEach(n => { add('vwap', { kind: `VWAP +${n}σ band`, short: `VWAP+${n}σ`, p: vs.m + n * vs.sd, ref: 1, w: .7 }); add('vwap', { kind: `VWAP −${n}σ band`, short: `VWAP−${n}σ`, p: vs.m - n * vs.sd, ref: 1, w: .7 }); }); }
+  const vwW = vw(at(addD(wk0, -1), 18)), vwM = vw(at(mStart, 0));
+  if (vwW) add('vwap', { kind: 'Weekly VWAP', short: 'wVWAP', p: vwW.m, ref: 1, w: 1.2 });
+  if (vwM) add('vwap', { kind: 'Monthly VWAP', short: 'mVWAP', p: vwM.m, ref: 1, w: 1.2 });
+
+  // pivots
+  if (pd) {
+    const P = (pd.h + pd.l + pd.c) / 3, R = pd.h - pd.l;
+    [['Daily pivot P', 'P', P, 1.2], ['Daily R1', 'R1', 2 * P - pd.l, 1], ['Daily S1', 'S1', 2 * P - pd.h, 1], ['Daily R2', 'R2', P + R, .8], ['Daily S2', 'S2', P - R, .8], ['Daily R3', 'R3', pd.h + 2 * (P - pd.l), .6], ['Daily S3', 'S3', pd.l - 2 * (pd.h - P), .6],
+     ['Fibonacci R .382', 'Fib R1', P + .382 * R, .6], ['Fibonacci S .382', 'Fib S1', P - .382 * R, .6], ['Fibonacci R .618', 'Fib R2', P + .618 * R, .6], ['Fibonacci S .618', 'Fib S2', P - .618 * R, .6],
+     ['Camarilla H3', 'Cam H3', pd.c + R * 1.1 / 4, .8], ['Camarilla L3', 'Cam L3', pd.c - R * 1.1 / 4, .8], ['Camarilla H4', 'Cam H4', pd.c + R * 1.1 / 2, .8], ['Camarilla L4', 'Cam L4', pd.c - R * 1.1 / 2, .8]]
+      .forEach(([kind, short, p, w]) => add('pivots', { kind, short, p, ref: 1, w }));
+  }
+  if (pw) { const P = (pw.h + pw.l + pw.c) / 3; [['Weekly pivot P', 'wP', P], ['Weekly R1', 'wR1', 2 * P - pw.l], ['Weekly S1', 'wS1', 2 * P - pw.h]].forEach(([kind, short, p]) => add('pivots', { kind, short, p, ref: 1, w: 1 })); }
+
+  // round numbers
+  for (let x = Math.floor((c - 3 * a) / 25) * 25; x <= c + 3 * a; x += 25) { if (Math.abs(x - c) > 3 * a) continue; const big = x % 100 === 0, half = x % 50 === 0; add('round', { kind: big ? `Big figure $${x}` : half ? `Half figure $${x}` : `Quarter $${x}`, short: '$' + x, p: x, ref: 1, w: big ? 1.5 : half ? 1 : .5 }); }
+
+  // ADR / AWR
+  let ar = 0, an = 0, d2 = pk; for (let j = 0; j < 14; j++) { const x = agg(G, at(addD(d2, -1), 18), at(d2, 17)); if (x) { ar += x.h - x.l; an++; } d2 = prevTD(d2); }
+  const today = agg(F, so, Infinity), adr = an ? ar / an : null; let awr = null;
+  { let s = 0, n = 0, w = wk0; for (let j = 0; j < 8; j++) { w = addD(w, -7); const x = agg(G, at(addD(w, -1), 18), at(addD(w, 4), 17)); if (x) { s += x.h - x.l; n++; } } awr = n ? s / n : null; }
+  const week = agg(G, at(addD(wk0, -1), 18), Infinity);
+  if (adr && today) { add('adr', { kind: 'ADR high (today low + ADR)', short: 'ADR H', p: today.l + adr, ref: 1, w: 1.2 }); add('adr', { kind: 'ADR low (today high − ADR)', short: 'ADR L', p: today.h - adr, ref: 1, w: 1.2 }); add('adr', { kind: 'Half ADR above open', short: '½ADR H', p: (dop ? dop.o : today.o) + adr / 2, ref: 1, w: .6 }); add('adr', { kind: 'Half ADR below open', short: '½ADR L', p: (dop ? dop.o : today.o) - adr / 2, ref: 1, w: .6 }); }
+  if (awr && week) { add('adr', { kind: 'AWR high (week low + AWR)', short: 'AWR H', p: week.l + awr, ref: 1, w: 1 }); add('adr', { kind: 'AWR low (week high − AWR)', short: 'AWR L', p: week.h - awr, ref: 1, w: 1 }); }
+
+  // liquidation clusters (estimate)
+  const liq = liqMap(F, T - 3 * D, c, a);
+  liq.peaks.forEach(z => add('liq', { kind: `${z.side > 0 ? 'Short' : 'Long'} liquidations ~${z.lev}`, short: `${z.side > 0 ? 'Short' : 'Long'} liq`, p: z.p, side: z.side, ref: 1, w: 1 + z.rel, rel: z.rel }));
+
+  // order-flow delta nodes
+  const dprof = vprof(F, at(addD(pk, -1), 18), T + M15, Math.max(1, Math.round(a / 6)));
+  if (dprof) { const r = dprof.rows.slice().sort((x, y) => y.d - x.d), top = r.slice(0, 2).filter(x => x.d > 0), bot = r.slice(-2).filter(x => x.d < 0);
+    top.forEach(x => add('delta', { kind: 'Heavy net buying', short: 'Buy node', p: x.p, ref: 1, w: 1, d: x.d })); bot.forEach(x => add('delta', { kind: 'Heavy net selling', short: 'Sell node', p: x.p, ref: 1, w: 1, d: x.d })); }
+
+  // options and retail (from flows.json)
+  const op = flows && flows.options && flows.options.callWall && Date.now() - Date.parse(flows.options.asof) < 4 * D ? flows.options : null;
+  if (op) { [['Call wall', 'Call wall', op.callWall, 1.5], ['Put wall', 'Put wall', op.putWall, 1.5], ['Max pain', 'Max pain', op.maxPain, 1.2], ['Gamma flip', 'Γ flip', op.flip, 1.2]].forEach(([kind, short, p, w]) => p && add('options', { kind, short, p, ref: 1, w })); }
+  const rt = flows && flows.retail && flows.retail.longPct != null ? flows.retail : null;
+  if (rt) { if (rt.avgLong) add('retail', { kind: 'Retail average long entry', short: 'Retail L avg', p: rt.avgLong, ref: 1, w: 1.2 }); if (rt.avgShort) add('retail', { kind: 'Retail average short entry', short: 'Retail S avg', p: rt.avgShort, ref: 1, w: 1.2 }); }
+
+  // side vs price, distance, chance of a touch
+  L.forEach(l => { l.pos = l.p > c ? 1 : -1; l.dist = Math.abs(l.p - c); l.datr = l.dist / a; l.live = l.status === 'live'; l.ch1 = l.live ? chance(l.datr, l.pos, 1, T) : NaN; l.ch4 = l.live ? chance(l.datr, l.pos, 4, T) : NaN; });
+  return { T, k, c, a, adr, awr, today, week, levels: L, vp: { y: vpY, t: vpT, w: vpW }, dprof, liq, sess: sessOf(T), vwapS: vs, op, rt };
+}
+function fmtDay(t) { const p = ny(t); return ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][p.m - 1] + ' ' + p.d; }
+
+function liqMap(F, from, c, a) {
+  const LEV = [[50, .3], [100, .45], [200, .25]], step = Math.max(.5, Math.round(a / 8 * 2) / 2), m = new Map();
+  const j0 = firstAt(F, from); if (j0 < 0) return { rows: [], peaks: [], step };
+  const B = F.bars, hiAfter = [], loAfter = [];
+  let h = -Infinity, l = Infinity; for (let j = B.length - 1; j >= j0; j--) { hiAfter[j] = h; loAfter[j] = l; h = Math.max(h, B[j].h); l = Math.min(l, B[j].l); }
+  for (let j = j0; j < B.length; j++) {
+    const b = B[j], tp = (b.h + b.l + b.c) / 3;
+    for (const [L, w] of LEV) {
+      const pl = tp * (1 - 1 / L), ps = tp * (1 + 1 / L), v = b.v * w;
+      if (loAfter[j] > pl) { const x = Math.round(pl / step); const r = m.get(x) || { l: 0, s: 0, lev: {} }; r.l += v; r.lev[L] = (r.lev[L] || 0) + v; m.set(x, r); }
+      if (hiAfter[j] < ps) { const x = Math.round(ps / step); const r = m.get(x) || { l: 0, s: 0, lev: {} }; r.s += v; r.lev[L] = (r.lev[L] || 0) + v; m.set(x, r); }
+    }
+  }
+  const rows = [...m.entries()].map(([x, r]) => ({ p: x * step, long: r.l, short: r.s, tot: r.l + r.s, lev: Object.entries(r.lev).sort((p, q) => q[1] - p[1])[0][0] + 'x' })).filter(r => Math.abs(r.p - c) <= 4 * a).sort((x, y) => x.p - y.p);
+  const mx = Math.max(...rows.map(r => r.tot), 0), peaks = [];
+  for (const sd of [1, -1]) {
+    const side = rows.filter(r => sd > 0 ? r.p > c : r.p < c).sort((x, y) => y.tot - x.tot), pick = [];
+    for (const r of side) { if (pick.length >= 3) break; if (pick.some(q => Math.abs(q.p - r.p) < 3 * step)) continue; pick.push(r); }
+    pick.forEach(r => peaks.push({ p: r.p, side: sd, lev: r.lev, rel: mx ? r.tot / mx : 0 }));
+  }
+  return { rows, peaks, step, max: mx };
+}
+
+/* ---------- confluence: levels several maps agree on ---------- */
+function confluence(R, band = .15) {
+  const src = R.levels.filter(l => l.live && l.datr <= 3).sort((x, y) => x.p - y.p), zs = [];
+  for (const l of src) { const z = zs.at(-1); if (z && l.p - z.lo <= band * R.a) { z.items.push(l); z.hi = l.p; } else zs.push({ lo: l.p, hi: l.p, items: [l] }); }
+  zs.forEach(z => { z.p = z.items.reduce((t, s) => t + s.p * s.w, 0) / z.items.reduce((t, s) => t + s.w, 0); z.maps = [...new Set(z.items.map(s => s.map))]; z.score = z.maps.length; z.weight = z.items.reduce((t, s) => t + s.w, 0); z.pos = z.p > R.c ? 1 : -1; z.datr = Math.abs(z.p - R.c) / R.a; z.ch1 = chance(z.datr, z.pos, 1, R.T); z.ch4 = chance(z.datr, z.pos, 4, R.T); });
+  return zs;
+}
+
+/* ---------- COT ---------- */
+function cot() {
+  const R = flows && flows.cot && flows.cot.rows; if (!R || !R.length) return null;
+  return R.map((r, i) => { const net = r.mmL - r.mmS, w = R.slice(Math.max(0, i - 155), i + 1).map(x => x.mmL - x.mmS); return { ...r, net, ch: i ? net - (R[i - 1].mmL - R[i - 1].mmS) : null, pct: w.filter(x => x <= net).length / w.length }; });
+}
+
+window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
+})();
