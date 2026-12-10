@@ -34,9 +34,14 @@ class LChart {
   setTf(tf) {
     this.opt.tf = tf; const S = LQ.S[{ '5m': 'm5', '15m': 'm15', '1h': 'h1' }[tf]], n = { '5m': 576, '15m': 672, '1h': 720 }[tf];
     this.cs.setData(S.bars.slice(-n).map(b => ({ time: nyTime(b.t), open: b.o, high: b.h, low: b.l, close: b.c })));
-    this.lastT = S.bars.at(-1).t; this.sig = '';
+    this.lastT = S.bars.at(-1).t; this.ver = LQ.offVer(); this.sig = '';
   }
-  live() { const S = LQ.S[{ '5m': 'm5', '15m': 'm15', '1h': 'h1' }[this.opt.tf]], b = S.bars.at(-1); if (b.t < this.lastT) return; this.lastT = b.t; this.cs.update({ time: nyTime(b.t), open: b.o, high: b.h, low: b.l, close: b.c }); }
+  live() { // move the forming candle; redraw history if the spot calibration changed
+    if (this.ver !== LQ.offVer()) return this.setTf(this.opt.tf);
+    const S = LQ.S[{ '5m': 'm5', '15m': 'm15', '1h': 'h1' }[this.opt.tf]], B = S.bars;
+    for (const b of B.slice(-2)) { if (b.t < this.lastT - S.tf) continue; this.cs.update({ time: nyTime(b.t), open: b.o, high: b.h, low: b.l, close: b.c }); this.lastT = Math.max(this.lastT, b.t); }
+  }
+  destroy() { try { this.chart.remove(); } catch (e) { } }
   levels(R) {
     this.lines.forEach(l => this.cs.removePriceLine(l)); this.lines = [];
     const o = this.opt, lim = 3.2 * R.a, items = [];
@@ -302,18 +307,25 @@ P.about = {
 function route() {
   if (!R) return; const h = location.hash.replace(/^#\/?/, ''), [name, arg] = h.split('/');
   const key = name === 'map' ? 'map' : name === 'cot' ? 'positioning' : P[name] ? name : 'overview';
-  const m = $('main'); page = P[key]; page.mount(m, arg); if (page === P[key] && $('main').innerHTML) { try { page.update(); } catch (e) { console.error(e); } }
+  const m = $('main'); if (page && page.ch) { page.ch.destroy(); page.ch = null; } page = P[key]; page.mount(m, arg); if (page === P[key] && $('main').innerHTML) { try { page.update(); } catch (e) { console.error(e); } }
   sidebar(); window.scrollTo(0, 0);
 }
 function recompute() { R = LQ.compute(); Z = LQ.confluence(R); }
 function update() { recompute(); header(); sidebar(); try { page && page.update(); } catch (e) { console.error(e); } }
 
-let ws = null, lastPaint = 0, wsTries = 0;
+let ws = null, lastPaint = 0, wsTries = 0, lastMsg = 0;
+const WSH = ['wss://data-stream.binance.vision/ws/paxgusdt@aggTrade', 'wss://stream.binance.com:9443/ws/paxgusdt@aggTrade', 'wss://stream.binance.com:443/ws/paxgusdt@aggTrade'];
+function onPrice(p) {
+  LQ.tick(p); lastMsg = Date.now(); const now = Date.now();
+  if (now - lastPaint > 700) { lastPaint = now; const c = LQ.S.m5.bars.at(-1).c; $('px').textContent = money(c); if (lastPx != null) $('px').style.color = c > lastPx ? '#5fe39a' : c < lastPx ? '#ff8a8a' : ''; lastPx = c; if (page && page.ch) page.ch.live(); }
+}
+// when the trade stream is down or quiet, poll the last price every 3 seconds so the chart keeps moving
+setInterval(async () => { if (!R || Date.now() - lastMsg < 8000) return; try { const r = await fetch('https://data-api.binance.vision/api/v3/ticker/price?symbol=PAXGUSDT', { cache: 'no-store' }); const j = await r.json(); if (+j.price > 0) { onPrice(+j.price); $('live').innerHTML = '<span class="dot" style="background:#f5c542"></span>Polling'; } } catch (e) { } }, 3000);
 function openWS() {
-  try { ws = new WebSocket('wss://stream.binance.com:9443/ws/paxgusdt@aggTrade'); } catch (e) { return; }
-  ws.onmessage = ev => { const j = JSON.parse(ev.data), p = +j.p; if (!isFinite(p)) return; LQ.tick(p); $('live').innerHTML = '<span class="dot"></span>Live'; const now = Date.now();
-    if (now - lastPaint > 1000) { lastPaint = now; const c = LQ.S.m5.bars.at(-1).c; $('px').textContent = money(c); if (lastPx != null) $('px').style.color = c > lastPx ? '#5fe39a' : c < lastPx ? '#ff8a8a' : ''; lastPx = c; if (page && page.ch) page.ch.live(); } };
-  ws.onclose = () => { $('live').innerHTML = '<span class="dot" style="background:#f5c542"></span>Polling'; setTimeout(openWS, Math.min(30e3, 3e3 * ++wsTries)); };
+  try { ws = new WebSocket(WSH[wsTries % WSH.length]); } catch (e) { wsTries++; return setTimeout(openWS, 3000); }
+  ws.onmessage = ev => { const p = +JSON.parse(ev.data).p; if (!isFinite(p)) return; onPrice(p); $('live').innerHTML = '<span class="dot"></span>Live'; };
+  ws.onopen = () => { wsTries = 0; };
+  ws.onclose = () => { wsTries++; setTimeout(openWS, Math.min(20e3, 2e3 * Math.ceil(wsTries / WSH.length))); };
   ws.onerror = () => { try { ws.close(); } catch (e) { } };
 }
 $('theme').onclick = () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.setItem('lq-theme', t); themeLabel(); route(); };

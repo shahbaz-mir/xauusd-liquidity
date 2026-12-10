@@ -64,14 +64,14 @@ function agg(S, a, b) {
 function takenAfter(S, p, side, t0) { const B = S.bars; for (let i = Math.max(0, firstAt(S, t0)); i >= 0 && i < B.length; i++) { if (B[i].t < t0) continue; if (side > 0 ? B[i].h > p : B[i].l < p) return { t: B[i].t, swept: side > 0 ? B[i].c < p : B[i].c > p }; } return null; }
 
 /* ---------- state ---------- */
-const raw = {}, S = {}; let spotOff = 0, spotOk = false, flows = null, flowsSrc = '';
+const raw = {}, S = {}; let spotOff = 0, spotOk = false, flows = null, flowsSrc = '', offVer = 0;
 const shift = bars => bars.map(b => ({ ...b, o: b.o + spotOff, h: b.h + spotOff, l: b.l + spotOff, c: b.c + spotOff }));
 function rebuild() { S.h1 = series(shift(raw.h1), H); S.m15 = series(shift(raw.m15), M15); S.m5 = series(shift(raw.m5), M5); }
 async function spot() { // XAU/USD spot: gold-api.com, else the Binance XAUUSDT perpetual's index price
   const src = [async () => +(await (await fetch('https://api.gold-api.com/price/XAU')).json()).price,
     async () => +(await (await fetch('https://fapi.binance.com/fapi/v1/premiumIndex?symbol=XAUUSDT')).json()).indexPrice];
   const last = raw.m5 && raw.m5.length ? raw.m5.at(-1).c : raw.h1.at(-1).c;
-  for (const f of src) { try { const px = await f(), o = px - last; if (px > 0 && isFinite(o) && Math.abs(o) < last * .02) { spotOff = o; spotOk = true; return; } } catch (e) { } }
+  for (const f of src) { try { const px = await f(), o = px - last; if (px > 0 && isFinite(o) && Math.abs(o) < last * .02) { if (Math.abs(o - spotOff) >= .5 || !spotOk) { spotOff = o; offVer++; rebuild(); } spotOk = true; return; } } catch (e) { } }
 }
 async function loadFlows() {
   const urls = ['data/flows.json', 'https://raw.githubusercontent.com/shahbaz-mir/xauusd-ny-session/main/log/flows.json'];
@@ -92,15 +92,17 @@ async function refresh() {
   raw.h1 = merge(raw.h1, h1); raw.m15 = merge(raw.m15, m15); raw.m5 = merge(raw.m5, m5); rebuild();
 }
 function tick(px) { // live price from the trade stream: update the forming 5m/15m/1h candles
-  const p = px - spotOff, now = Date.now();
+  const p = px - spotOff, now = Date.now(); let fresh = false;
   for (const [k, tf] of [['m5', M5], ['m15', M15], ['h1', H]]) {
     const a = raw[k]; if (!a || !a.length) continue; const t = Math.floor(now / tf) * tf; let b = a.at(-1);
-    if (b.t < t) { b = { t, o: b.c, h: b.c, l: b.c, c: b.c, v: 0, tb: 0 }; a.push(b); }
+    if (b.t < t) { b = { t, o: b.c, h: b.c, l: b.c, c: b.c, v: 0, tb: 0 }; a.push(b); fresh = true; }
     if (b.t === t) { b.c = p; b.h = Math.max(b.h, p); b.l = Math.min(b.l, p); }
+    const s = S[k]; if (!s) continue;
+    if (fresh || s.bars.length !== a.length) { fresh = true; continue; }
+    const x = s.bars.at(-1); x.c = b.c + spotOff; x.h = b.h + spotOff; x.l = b.l + spotOff;
   }
-  rebuild();
+  if (fresh) rebuild();
 }
-
 /* ---------- probability of a touch: measured on every hour of the past year ---------- */
 // excursion of the next 1 and 4 hours beyond the hour's close, in 1h ATR, by session
 let ST = null;
@@ -324,5 +326,5 @@ function cot() {
   return R.map((r, i) => { const net = r.mmL - r.mmS, w = R.slice(Math.max(0, i - 155), i + 1).map(x => x.mmL - x.mmS); return { ...r, net, ch: i ? net - (R[i - 1].mmL - R[i - 1].mmS) : null, pct: w.filter(x => x <= net).length / w.length }; });
 }
 
-window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
+window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, offVer: () => offVer, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
 })();
