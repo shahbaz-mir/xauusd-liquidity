@@ -252,7 +252,7 @@ function mapExtra(id) {
 P.positioning = {
   mount(m) {
     m.innerHTML = ptitle('Positioning', 'Who is long and short gold: COMEX futures (CFTC), the options market (GLD), retail traders (Myfxbook) and live order flow.') +
-      '<div class="grid2"><div><div class="card"><div class="hd"><h3>Retail sentiment (Myfxbook)</h3></div><div id="prt"></div></div><div class="card"><div class="hd"><h3>Order flow</h3><span class="sub">taker buy vs sell, PAXG on Binance</span></div><div class="bd flush" id="pof"></div></div></div><div><div class="card"><div class="hd"><h3>Options levels (GLD)</h3><span class="sub" id="posub"></span></div><div id="pop"></div></div></div></div>' +
+      '<div class="grid2"><div><div class="card"><div class="hd"><h3>Retail sentiment (Myfxbook)</h3></div><div id="prt"></div></div><div class="card"><div class="hd"><h3>Order flow</h3><span class="sub" id="ofsrc">taker buy vs sell</span></div><div class="bd flush" id="pof"></div></div></div><div><div class="card"><div class="hd"><h3>Options levels (GLD)</h3><span class="sub" id="posub"></span></div><div id="pop"></div></div></div></div>' +
       '<div class="card"><div class="hd"><h3>COMEX gold: managed money net position</h3><span class="sub" id="pcs"></span></div><div class="bd" id="pcot"></div><div class="bd flush" id="pcott"></div></div>';
   },
   update() {
@@ -281,7 +281,7 @@ function cotChart(C) {
 P.hours = {
   mount(m) {
     m.innerHTML = ptitle('Liquidity by hour', 'How much gold trades in each hour of the day, averaged over the past year, so you know when liquidity is thick and when moves come fast on thin books. Hours are New York time; your local time is shown alongside.') +
-      '<div class="card"><div class="hd"><h3>Average volume per hour</h3><span class="sub">PAXG/USDT, past 12 months</span></div><div class="bd" id="hv"></div></div><div class="card"><div class="hd"><h3>Average range per hour ($)</h3></div><div class="bd" id="hr"></div></div><div class="card"><div class="hd"><h3>Table</h3></div><div class="bd flush" id="ht"></div></div>';
+      '<div class="card"><div class="hd"><h3>Average volume per hour</h3><span class="sub">Binance XAUUSDT, past 12 months</span></div><div class="bd" id="hv"></div></div><div class="card"><div class="hd"><h3>Average range per hour ($)</h3></div><div class="bd" id="hr"></div></div><div class="card"><div class="hd"><h3>Table</h3></div><div class="bd flush" id="ht"></div></div>';
   },
   update() {
     const st = LQ.stats(); if (!st) return; const hs = st.hours, cur = LQ.ny(Date.now()).h;
@@ -298,7 +298,7 @@ P.about = {
   mount(m) {
     m.innerHTML = ptitle('How it works', 'What each map is, where the data comes from and how the odds are measured.') +
       `<div class="card"><div class="hd"><h3>The 13 maps</h3></div><div class="bd flush"><table class="t"><tbody>${MAPS.map(x => `<tr><td style="white-space:nowrap;vertical-align:top"><a href="#/map/${x.id}" style="color:var(--ink);display:inline-flex;gap:8px;align-items:center;font-weight:600">${sw(x.id)}${esc(x.name)}</a></td><td class="note">${esc(x.desc)}</td></tr>`).join('')}</tbody></table></div></div>` +
-      `<div class="card"><div class="hd"><h3>Data and odds</h3></div><div class="bd note"><p><b>Prices.</b> Candles are PAXG/USDT from Binance's public market data (1h for a year, 15m for about 10 days, 5m for about 3 days), shifted onto XAU/USD spot using gold-api.com so every level is in spot terms. The live price streams from Binance trades.</p><p><b>"Hit in 1h / 4h".</b> For every hour of the past year, the site measured how far price travelled above and below the hour's close during the next 1 and 4 hours, in units of the 1h ATR, separately for Asia, London, New York AM and New York PM. A level's chance is the share of past hours in the current session where price travelled at least that far. It is a base rate by distance, the same for every map, so compare it with how many maps agree on the level.</p><p><b>Positioning.</b> A GitHub Action runs every hour on weekdays (<code>scripts/flows.cjs</code>) and saves CFTC Commitments of Traders for COMEX gold, the GLD option chain (CBOE, or Tradier with a <code>TRADIER_TOKEN</code> secret) and the Myfxbook community outlook (with <code>MYFXBOOK_EMAIL</code> / <code>MYFXBOOK_PASSWORD</code> secrets) to <code>data/flows.json</code>.</p><p><b>Confluence.</b> Untaken levels from every map within 0.15 ATR of each other are merged. The score is how many different maps put a level there.</p><p>Statistics and indicator levels only. Not financial advice.</p></div></div>`;
+      `<div class="card"><div class="hd"><h3>Data and odds</h3></div><div class="bd note"><p><b>Prices.</b> Candles are the Binance XAUUSDT index price, a composite of spot gold quotes, so they follow XAU/USD spot (1h for a year, 15m for about 10 days, 5m for about 3 days). Volume and buy/sell delta come from the XAUUSDT perpetual. The live price updates every second. Spot quotes differ by a dollar or two between brokers, so expect small differences against your broker's chart. If that feed is blocked on your network, the site falls back to PAXG/USDT shifted to spot.</p><p><b>"Hit in 1h / 4h".</b> For every hour of the past year, the site measured how far price travelled above and below the hour's close during the next 1 and 4 hours, in units of the 1h ATR, separately for Asia, London, New York AM and New York PM. A level's chance is the share of past hours in the current session where price travelled at least that far. It is a base rate by distance, the same for every map, so compare it with how many maps agree on the level.</p><p><b>Positioning.</b> A GitHub Action runs every hour on weekdays (<code>scripts/flows.cjs</code>) and saves CFTC Commitments of Traders for COMEX gold, the GLD option chain (CBOE, or Tradier with a <code>TRADIER_TOKEN</code> secret) and the Myfxbook community outlook (with <code>MYFXBOOK_EMAIL</code> / <code>MYFXBOOK_PASSWORD</code> secrets) to <code>data/flows.json</code>.</p><p><b>Confluence.</b> Untaken levels from every map within 0.15 ATR of each other are merged. The score is how many different maps put a level there.</p><p>Statistics and indicator levels only. Not financial advice.</p></div></div>`;
   },
   update() {},
 };
@@ -314,18 +314,19 @@ function recompute() { R = LQ.compute(); Z = LQ.confluence(R); }
 function update() { recompute(); header(); sidebar(); try { page && page.update(); } catch (e) { console.error(e); } }
 
 let ws = null, lastPaint = 0, wsTries = 0, lastMsg = 0;
-const WSH = ['wss://data-stream.binance.vision/ws/paxgusdt@aggTrade', 'wss://stream.binance.com:9443/ws/paxgusdt@aggTrade', 'wss://stream.binance.com:443/ws/paxgusdt@aggTrade'];
+const WSX = ['wss://fstream.binance.com/ws/xauusdt@markPrice@1s'], WSP = ['wss://data-stream.binance.vision/ws/paxgusdt@aggTrade', 'wss://stream.binance.com:9443/ws/paxgusdt@aggTrade', 'wss://stream.binance.com:443/ws/paxgusdt@aggTrade'];
+const WSH = () => LQ.src() === 'xau' ? WSX : WSP;
 function onPrice(p) {
   LQ.tick(p); lastMsg = Date.now(); const now = Date.now();
   if (now - lastPaint > 700) { lastPaint = now; const c = LQ.S.m5.bars.at(-1).c; $('px').textContent = money(c); if (lastPx != null) $('px').style.color = c > lastPx ? '#5fe39a' : c < lastPx ? '#ff8a8a' : ''; lastPx = c; if (page && page.ch) page.ch.live(); }
 }
 // when the trade stream is down or quiet, poll the last price every 3 seconds so the chart keeps moving
-setInterval(async () => { if (!R || Date.now() - lastMsg < 8000) return; try { const r = await fetch('https://data-api.binance.vision/api/v3/ticker/price?symbol=PAXGUSDT', { cache: 'no-store' }); const j = await r.json(); if (+j.price > 0) { onPrice(+j.price); $('live').innerHTML = '<span class="dot" style="background:#f5c542"></span>Polling'; } } catch (e) { } }, 3000);
+setInterval(async () => { if (!R || Date.now() - lastMsg < 8000) return; try { const x = LQ.src() === 'xau'; const r = await fetch(x ? 'https://fapi.binance.com/fapi/v1/premiumIndex?symbol=XAUUSDT' : 'https://data-api.binance.vision/api/v3/ticker/price?symbol=PAXGUSDT', { cache: 'no-store' }); const j = await r.json(), px = +(x ? j.indexPrice : j.price); if (px > 0) { onPrice(px); $('live').innerHTML = '<span class="dot" style="background:#f5c542"></span>Polling'; } } catch (e) { } }, 3000);
 function openWS() {
-  try { ws = new WebSocket(WSH[wsTries % WSH.length]); } catch (e) { wsTries++; return setTimeout(openWS, 3000); }
-  ws.onmessage = ev => { const p = +JSON.parse(ev.data).p; if (!isFinite(p)) return; onPrice(p); $('live').innerHTML = '<span class="dot"></span>Live'; };
+  try { ws = new WebSocket(WSH()[wsTries % WSH().length]); } catch (e) { wsTries++; return setTimeout(openWS, 3000); }
+  ws.onmessage = ev => { const j = JSON.parse(ev.data), p = +(j.i != null ? j.i : j.p); if (!isFinite(p)) return; onPrice(p); $('live').innerHTML = '<span class="dot"></span>Live'; };
   ws.onopen = () => { wsTries = 0; };
-  ws.onclose = () => { wsTries++; setTimeout(openWS, Math.min(20e3, 2e3 * Math.ceil(wsTries / WSH.length))); };
+  ws.onclose = () => { wsTries++; setTimeout(openWS, Math.min(20e3, 2e3 * Math.ceil(wsTries / WSH().length))); };
   ws.onerror = () => { try { ws.close(); } catch (e) { } };
 }
 $('theme').onclick = () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.setItem('lq-theme', t); themeLabel(); route(); };

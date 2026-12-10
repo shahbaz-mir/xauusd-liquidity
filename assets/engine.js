@@ -35,9 +35,21 @@ async function kl(sym, int, limit, end) {
   }
   throw err;
 }
+// Real XAU/USD: the Binance XAUUSDT index price (a composite of spot gold quotes) for the candles, with the
+// XAUUSDT perpetual's traded and taker-buy volume for volume profile, VWAP and delta. Falls back to PAXG + spot offset.
+let SRC = 'xau';
+const FAPI = 'https://fapi.binance.com/fapi/v1/';
+async function fj(u) { const r = await fetch(FAPI + u); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }
+async function xk(int, limit, end) {
+  const q = `interval=${int}&limit=${limit}` + (end ? `&endTime=${end}` : '');
+  const [ix, pp] = await Promise.all([fj('indexPriceKlines?pair=XAUUSDT&' + q), fj('klines?symbol=XAUUSDT&' + q).catch(() => [])]);
+  const vol = new Map(pp.map(a => [+a[0], a]));
+  return ix.map(a => { const v = vol.get(+a[0]); return { t: +a[0], o: +a[1], h: +a[2], l: +a[3], c: +a[4], v: v ? +v[5] : 0, tb: v ? +v[9] : 0 }; });
+}
+const getK = (int, limit, end) => SRC === 'xau' ? xk(int, limit, end) : kl('PAXGUSDT', int, limit, end);
 async function hist(int, batches, cb) {
   let out = [], end;
-  for (let i = 0; i < batches; i++) { const b = await kl('PAXGUSDT', int, 1000, end); if (!b.length) break; out = b.concat(out.filter(x => x.t > b[b.length - 1].t)); end = b[0].t - 1; cb && cb(); }
+  for (let i = 0; i < batches; i++) { const b = await getK(int, 1000, end); if (!b.length) break; out = b.concat(out.filter(x => x.t > b[b.length - 1].t)); end = b[0].t - 1; cb && cb(); if (b.length < 1000) break; }
   return out;
 }
 function merge(a, b) { if (!a || !a.length) return b; const m = new Map(a.map((x, i) => [x.t, i])); const r = a.slice(); for (const x of b) { m.has(x.t) ? r[m.get(x.t)] = x : r.push(x); } return r.sort((p, q) => p.t - q.t); }
@@ -67,9 +79,10 @@ function takenAfter(S, p, side, t0) { const B = S.bars; for (let i = Math.max(0,
 const raw = {}, S = {}; let spotOff = 0, spotOk = false, flows = null, flowsSrc = '', offVer = 0;
 const shift = bars => bars.map(b => ({ ...b, o: b.o + spotOff, h: b.h + spotOff, l: b.l + spotOff, c: b.c + spotOff }));
 function rebuild() { S.h1 = series(shift(raw.h1), H); S.m15 = series(shift(raw.m15), M15); S.m5 = series(shift(raw.m5), M5); }
-async function spot() { // XAU/USD spot: gold-api.com, else the Binance XAUUSDT perpetual's index price
-  const src = [async () => +(await (await fetch('https://api.gold-api.com/price/XAU')).json()).price,
-    async () => +(await (await fetch('https://fapi.binance.com/fapi/v1/premiumIndex?symbol=XAUUSDT')).json()).indexPrice];
+async function spot() { // only for the PAXG fallback: shift PAXG onto spot with a fresh spot quote
+  if (SRC === 'xau') { spotOk = true; return; }
+  const src = [async () => +(await (await fetch(FAPI + 'premiumIndex?symbol=XAUUSDT')).json()).indexPrice,
+    async () => { const j = await (await fetch('https://api.gold-api.com/price/XAU')).json(); if (Date.now() - Date.parse(j.updatedAt) > 5 * 60e3) throw new Error('stale'); return +j.price; }];
   const last = raw.m5 && raw.m5.length ? raw.m5.at(-1).c : raw.h1.at(-1).c;
   for (const f of src) { try { const px = await f(), o = px - last; if (px > 0 && isFinite(o) && Math.abs(o) < last * .02) { if (Math.abs(o - spotOff) >= .5 || !spotOk) { spotOff = o; offVer++; rebuild(); } spotOk = true; return; } } catch (e) { } }
 }
@@ -81,18 +94,20 @@ async function loadFlows() {
   return flows;
 }
 async function boot(progress) {
-  let done = 0; const tot = 11, tick = () => progress && progress(++done / tot);
-  const [h1, m15, m5] = await Promise.all([hist('1h', 9, tick), (async () => { const x = await kl('PAXGUSDT', '15m', 1000); tick(); return x; })(), (async () => { const x = await kl('PAXGUSDT', '5m', 1000); tick(); return x; })()]);
+  try { await xk('5m', 2); SRC = 'xau'; } catch (e) { SRC = 'paxg'; }
+  let done = 0; const tot = 11, tick = () => progress && progress(Math.min(1, ++done / tot));
+  const one = async int => { const x = await getK(int, 1000); tick(); return x; };
+  const [h1, m15, m5] = await Promise.all([hist('1h', 9, tick), one('15m'), one('5m')]);
   raw.h1 = h1; raw.m15 = m15; raw.m5 = m5;
   await Promise.all([spot(), loadFlows()]);
   rebuild(); stats();
 }
 async function refresh() {
-  const [h1, m15, m5] = await Promise.all([kl('PAXGUSDT', '1h', 3), kl('PAXGUSDT', '15m', 3), kl('PAXGUSDT', '5m', 3)]);
+  const [h1, m15, m5] = await Promise.all([getK('1h', 3), getK('15m', 3), getK('5m', 3)]);
   raw.h1 = merge(raw.h1, h1); raw.m15 = merge(raw.m15, m15); raw.m5 = merge(raw.m5, m5); rebuild();
 }
-function tick(px) { // live PAXG price from the trade stream: update the forming 5m/15m/1h candles
-  const p = px, now = Date.now(); let fresh = false; // px is a PAXG trade price, the same units as the raw candles
+function tick(px) { // live price (XAU index, or PAXG in fallback mode): update the forming 5m/15m/1h candles
+  const p = px, now = Date.now(); let fresh = false; // same units as the raw candles
   for (const [k, tf] of [['m5', M5], ['m15', M15], ['h1', H]]) {
     const a = raw[k]; if (!a || !a.length) continue; const t = Math.floor(now / tf) * tf; let b = a.at(-1);
     if (b.t < t) { b = { t, o: b.c, h: b.c, l: b.c, c: b.c, v: 0, tb: 0 }; a.push(b); fresh = true; }
@@ -326,5 +341,5 @@ function cot() {
   return R.map((r, i) => { const net = r.mmL - r.mmS, w = R.slice(Math.max(0, i - 155), i + 1).map(x => x.mmL - x.mmS); return { ...r, net, ch: i ? net - (R[i - 1].mmL - R[i - 1].mmS) : null, pct: w.filter(x => x <= net).length / w.length }; });
 }
 
-window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, offVer: () => offVer, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
+window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, offVer: () => offVer, src: () => SRC, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
 })();
