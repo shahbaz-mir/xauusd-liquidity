@@ -91,8 +91,8 @@ async function refresh() {
   const [h1, m15, m5] = await Promise.all([kl('PAXGUSDT', '1h', 3), kl('PAXGUSDT', '15m', 3), kl('PAXGUSDT', '5m', 3)]);
   raw.h1 = merge(raw.h1, h1); raw.m15 = merge(raw.m15, m15); raw.m5 = merge(raw.m5, m5); rebuild();
 }
-function tick(px) { // live price from the trade stream: update the forming 5m/15m/1h candles
-  const p = px - spotOff, now = Date.now(); let fresh = false;
+function tick(px) { // live PAXG price from the trade stream: update the forming 5m/15m/1h candles
+  const p = px, now = Date.now(); let fresh = false; // px is a PAXG trade price, the same units as the raw candles
   for (const [k, tf] of [['m5', M5], ['m15', M15], ['h1', H]]) {
     const a = raw[k]; if (!a || !a.length) continue; const t = Math.floor(now / tf) * tf; let b = a.at(-1);
     if (b.t < t) { b = { t, o: b.c, h: b.c, l: b.c, c: b.c, v: 0, tb: 0 }; a.push(b); fresh = true; }
