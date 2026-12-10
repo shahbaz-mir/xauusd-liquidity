@@ -123,7 +123,7 @@ function levelTable(list, opts = {}) {
 function fmtAgo(t) { const m = Math.round((Date.now() - t) / 60e3); return m < 60 ? m + ' min ago' : m < 48 * 60 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' days ago'; }
 
 /* ---------- pages ---------- */
-const P = {};
+const P = {}; window.LQUI = { P, seg, onSeg, ptitle, money, $, basis: () => basis };
 P.overview = {
   mount(m) {
     m.innerHTML = ptitle('Gold liquidity overview', 'Where the stops and resting orders sit around XAU/USD right now, from every liquidity map combined. Levels that several maps agree on are merged into one row.') +
@@ -507,7 +507,7 @@ if (OA) $('oastat').textContent = 'On'; setInterval(oaTick, 5000);
 
 
 LQ.boot(f => { const b = $('lbar'); if (b) b.style.width = Math.round(f * 100) + '%'; }).then(() => {
-  recompute(); header(); route(); openWS(); calText(); LQ.loadF15(() => update()); setTimeout(autoTick, 1500);
+  recompute(); header(); route(); openWS(); calText(); LQ.loadF15(() => update()); setTimeout(autoTick, 1500); window.HM && HM.start();
   setInterval(update, 5000);
   setInterval(() => LQ.refresh().catch(() => { $('live').innerHTML = '<span class="dot" style="background:#f06464"></span>Reconnecting'; }), 30e3);
   setInterval(() => LQ.spot(), 60e3);
