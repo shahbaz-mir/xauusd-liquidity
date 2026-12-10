@@ -412,6 +412,31 @@ function signalsAt(Fs, Fi, i, tc) {
   return [tr(Fi, i), rs(Fi, i), md(Fi, i), tr(I.g, gj), rs(I.g, gj), md(I.g, gj), hj >= 50 ? tr(I.h4i, hj) : 0, vw, of];
 }
 
+/* ---------- features of a take, known at the close of the 15m candle that took the level ---------- */
+const FEAT = ['Sweep depth (ATR beyond level)', 'Close distance from level (ATR, + = inside)', 'Rejection wick share', 'Take candle range (ATR)', 'Take candle body with the call (ATR)', 'ADR used so far today', 'Momentum into the level, 4h (ATR)', 'Hour (New York)', 'Day of week', 'Level age (hours)', 'Volume of last hour vs 24h average', 'Confirmation signals score'];
+const ADRC = new Map();
+function adrAt(k) {
+  if (ADRC.has(k)) return ADRC.get(k); const G = S.h1; let s = 0, n = 0, d = k;
+  for (let j = 0; j < 14; j++) { d = prevTD(d); const x = agg(G, at(addD(d, -1), 18), at(d, 17)); if (x) { s += x.h - x.l; n++; } }
+  const v = n ? s / n : NaN; ADRC.set(k, v); return v;
+}
+function featAt(Fs, i, p, side, swept, a, t0, ag) {
+  const B = Fs.bars, b = B[i], G = S.h1, tc = b.t + M15, dir = swept ? -side : side, rng = Math.max(b.h - b.l, 1e-9);
+  const k = tradeDay(tc - 1), so = at(addD(k, -1), 18), day = agg(Fs, so, tc), adr = adrAt(k);
+  const wick = side > 0 ? (b.h - Math.max(b.o, b.c)) / rng : (Math.min(b.o, b.c) - b.l) / rng;
+  const gj = lastClosed(G, tc); let vr = NaN; if (gj > 24) { let s = 0; for (let q = gj - 24; q < gj; q++) s += G.bars[q].v; vr = s > 0 ? G.bars[gj].v / (s / 24) : NaN; }
+  const p0 = B[Math.max(0, i - 16)].c, pn = LQ_ny(tc);
+  return [side > 0 ? (b.h - p) / a : (p - b.l) / a, (side > 0 ? p - b.c : b.c - p) / a, wick, (b.h - b.l) / a, (b.c - b.o) / a * dir, day && adr > 0 ? (day.h - day.l) / adr : NaN,
+    (b.c - p0) / a * side, pn.h + pn.mi / 60, new Date(k).getUTCDay(), t0 ? (tc - t0) / H : NaN, vr, ag ? ag.reduce((t, x) => t + x, 0) : NaN];
+}
+const LQ_ny = t => ny(t);
+
+// fair 1:1 test from the entry (the close that made the call): +x ATR in the call's direction before -x ATR against; same bar = loss
+function entryOutcome(Fs, i, dir, a, x, hz = 16) {
+  const B = Fs.bars, e = B[i].c, tp = e + dir * x * a, sl = e - dir * x * a;
+  for (let q = i + 1; q <= i + hz && q < B.length - 1; q++) { const b = B[q], hitS = dir > 0 ? b.l <= sl : b.h >= sl, hitT = dir > 0 ? b.h >= tp : b.l <= tp; if (hitS) return 'loss'; if (hitT) return 'win'; }
+  return i + hz < B.length - 1 ? 'none' : null;
+}
 /* ---------- live verdict: reversal or continuation, decided at the close of the 15m candle that took the level ---------- */
 // Fixed rule, no fitting: 15m candle closed back inside the level -> REVERSAL, closed beyond -> CONTINUATION.
 // Its probability and accuracy come from every take of the past year, judged on 15m candles over the next 4 hours
@@ -429,19 +454,21 @@ async function loadF15(onDone) {
 function verdictStats() {
   if (!F15) return null; const G = S.h1, B = F15.bars, ev = [], Fi = indOf(B);
   const firstTake = (p, side, t0, t1) => { for (let i = Math.max(0, firstAt(F15, t0)); i >= 0 && i < B.length - 1 && B[i].t < t1; i++) if (side > 0 ? B[i].h > p : B[i].l < p) return i; return -1; };
-  const push = (g, p, side, i) => { if (i < 1) return; const hj = lastClosed(G, B[i].t); const a = G.atr[hj]; if (!(a > 0)) return; const r = sweepOutcome(F15, p, side, i, a, 16); if (!r) return;
-    const swept = side > 0 ? B[i].c < p : B[i].c > p, dir = swept ? -side : side, sg = signalsAt(F15, Fi, i, B[i].t + M15);
-    ev.push({ g, side, swept, call: swept ? 'rev' : 'cont', sess: sessOf(B[i].t), t: B[i].t, ag: sg ? sg.map(s => s * dir) : null, ...r }); };
+  const push = (g, p, side, i, t0) => { if (i < 17) return; const hj = lastClosed(G, B[i].t); const a = G.atr[hj]; if (!(a > 0)) return; const r = sweepOutcome(F15, p, side, i, a, 16); if (!r) return;
+    const swept = side > 0 ? B[i].c < p : B[i].c > p, dir = swept ? -side : side, sg = signalsAt(F15, Fi, i, B[i].t + M15), ag = sg ? sg.map(s => s * dir) : null;
+    // second-candle variant: wait for the next 15m close; it must agree, outcome measured from then
+    const b2 = B[i + 1], c2 = b2 ? (side > 0 ? b2.c < p : b2.c > p) === swept : false, r2 = b2 ? sweepOutcome(F15, p, side, i + 1, a, 16) : null;
+    ev.push({ g, side, swept, call: swept ? 'rev' : 'cont', sess: sessOf(B[i].t), t: B[i].t, ag, f: featAt(F15, i, p, side, swept, a, t0, ag), c2, o2: r2 && r2.o, e5: entryOutcome(F15, i, dir, a, .5), e10: entryOutcome(F15, i, dir, a, 1), x10: entryOutcome(F15, i, -dir, a, 1), x5: entryOutcome(F15, i, -dir, a, .5), e5b: b2 ? entryOutcome(F15, i + 1, dir, a, .5) : null, e10b: b2 ? entryOutcome(F15, i + 1, dir, a, 1) : null, x10b: b2 ? entryOutcome(F15, i + 1, -dir, a, 1) : null, ...r }); };
   const k0 = tradeDay(Math.max(B[0].t + 8 * D, G.bars[30 * 24].t)), k1 = tradeDay(Date.now());
   for (let k = k0; k <= k1; k = addD(k, 1)) {
     if (wd(k) === 0 || wd(k) === 6) continue; const pk = prevTD(k), so = at(addD(k, -1), 18), eod = at(k, 17);
-    const pd = agg(G, at(addD(pk, -1), 18), at(pk, 17)); if (pd) { push(0, pd.h, 1, firstTake(pd.h, 1, so, eod)); push(0, pd.l, -1, firstTake(pd.l, -1, so, eod)); }
-    const as = agg(G, at(addD(k, -1), 20), at(k, 0)); if (as) { push(2, as.h, 1, firstTake(as.h, 1, at(k, 0), eod)); push(2, as.l, -1, firstTake(as.l, -1, at(k, 0), eod)); }
-    if (wd(k) === 1) { const pw = agg(G, at(addD(k, -8), 18), at(addD(k, -3), 17)); if (pw) { const we = at(addD(k, 4), 17); push(1, pw.h, 1, firstTake(pw.h, 1, so, we)); push(1, pw.l, -1, firstTake(pw.l, -1, so, we)); } }
+    const pd = agg(G, at(addD(pk, -1), 18), at(pk, 17)); if (pd) { push(0, pd.h, 1, firstTake(pd.h, 1, so, eod), at(pk, 17)); push(0, pd.l, -1, firstTake(pd.l, -1, so, eod), at(pk, 17)); }
+    const as = agg(G, at(addD(k, -1), 20), at(k, 0)); if (as) { push(2, as.h, 1, firstTake(as.h, 1, at(k, 0), eod), at(k, 0)); push(2, as.l, -1, firstTake(as.l, -1, at(k, 0), eod), at(k, 0)); }
+    if (wd(k) === 1) { const pw = agg(G, at(addD(k, -8), 18), at(addD(k, -3), 17)); if (pw) { const we = at(addD(k, 4), 17); push(1, pw.h, 1, firstTake(pw.h, 1, so, we), at(addD(k, -3), 17)); push(1, pw.l, -1, firstTake(pw.l, -1, so, we), at(addD(k, -3), 17)); } }
   }
   const GB = G.bars, L = 2; for (let j = Math.max(L, firstAt(G, B[0].t + D)); j > 0 && j < GB.length - L - 1; j++) for (const side of [1, -1]) {
     let ok = true; for (let q = 1; q <= L; q++) { if (side > 0 ? !(GB[j].h > GB[j - q].h && GB[j].h >= GB[j + q].h) : !(GB[j].l < GB[j - q].l && GB[j].l <= GB[j + q].l)) { ok = false; break; } }
-    if (!ok) continue; const p = side > 0 ? GB[j].h : GB[j].l; push(3, p, side, firstTake(p, side, GB[j + L].t + H, GB[j].t + 5 * D));
+    if (!ok) continue; const p = side > 0 ? GB[j].h : GB[j].l; push(3, p, side, firstTake(p, side, GB[j + L].t + H, GB[j].t + 5 * D), GB[j].t + H);
   }
   // accuracy of the call: right = outcome matches the call, wrong = the opposite happened, flat = neither in 4 hours
   const cell = f => { const x = ev.filter(f), n = x.length, r = x.filter(e => e.o === e.call).length, w = x.filter(e => e.o !== e.call && e.o !== 'none').length;
@@ -450,7 +477,20 @@ function verdictStats() {
   const BK = [['−3 or less (signals against)', s => s <= -3], ['−2 to 0', s => s >= -2 && s <= 0], ['+1 to +2', s => s >= 1 && s <= 2], ['+3 to +4', s => s >= 3 && s <= 4], ['+5 or more (strong agreement)', s => s >= 5]];
   const byScore = BK.map(([n, f]) => ({ n, f, c: cell(e => e.ag && f(score(e))) }));
   const bySig = SIGN.map((n, k) => ({ n, agree: cell(e => e.ag && e.ag[k] > 0), against: cell(e => e.ag && e.ag[k] < 0) }));
-  VD = { n: ev.length, from: ev.length ? Math.min(...ev.map(e => e.t)) : null, cell, ev, all: cell(() => true), byScore, bySig, score };
+  // fair test from the entry: of the takes where one side hit 1 ATR (0.5 ATR for k='5') first, how often was it the call's side
+  const fair = (f, k = '10', b = false) => { const x = ev.filter(f), w = x.filter(e => e[(b ? 'e' + k + 'b' : 'e' + k)] === 'win').length, l = x.filter(e => e['x' + k + (b ? 'b' : '')] === 'win').length; return { n: x.length, w, l, p: w + l ? w / (w + l) : NaN }; };
+  // filter lab: every feature, every quintile range, picked on the first 60% of the year, checked on the last 40%
+  const srt = ev.slice().sort((a, b) => a.t - b.t), cutT = srt.length ? srt[Math.floor(srt.length * .6)].t : 0, isTr = e => e.t < cutT, isTe = e => e.t >= cutT, lab = [];
+  for (const c of ['rev', 'cont', null]) for (let k = 0; k < FEAT.length; k++) {
+    const xs = ev.filter(e => isTr(e) && (!c || e.call === c)).map(e => e.f[k]).filter(isFinite).sort((a, b) => a - b); if (xs.length < 100) continue;
+    const qs = [0, .2, .4, .6, .8, 1].map(q => xs[Math.floor(q * (xs.length - 1))]);
+    for (let i = 0; i < 5; i++) for (let j = i; j < 5; j++) { if (!i && j === 4) continue; const lo = qs[i], hi = qs[j + 1], f = e => (!c || e.call === c) && isFinite(e.f[k]) && e.f[k] >= lo && e.f[k] <= hi;
+      const tr = fair(e => isTr(e) && f(e)); if (tr.w + tr.l < 50) continue; lab.push({ c, k, lo, hi, tr, te: fair(e => isTe(e) && f(e)) }); }
+  }
+  lab.sort((a, b) => b.tr.p - a.tr.p);
+  const labSum = { cutT, top: lab.slice(0, 10), n: lab.length, hold: lab.filter(x => x.tr.p >= .6 && x.te.p >= .6 && x.te.w + x.te.l >= 30).length, wins60: lab.filter(x => x.tr.p >= .6).length,
+    base: { tr: fair(isTr), te: fair(isTe) }, base5: { tr: fair(isTr, '5'), te: fair(isTe, '5') }, c2: { tr: fair(e => isTr(e) && e.c2, '10', true), te: fair(e => isTe(e) && e.c2, '10', true) } };
+  VD = { n: ev.length, from: ev.length ? Math.min(...ev.map(e => e.t)) : null, cell, fair, lab: labSum, ev, all: cell(() => true), byScore, bySig, score };
   return VD;
 }
 function verdictsNow(R) {
@@ -460,11 +500,11 @@ function verdictsNow(R) {
     const side = l.side, i = firstAt(F, Math.floor(l.tt / M15) * M15); if (i < 0) continue; const b = F.bars[i], closed = b.t + M15 <= now;
     const inside = closed ? (side > 0 ? b.c < l.p : b.c > l.p) : (side > 0 ? R.c < l.p : R.c > l.p), call = inside ? 'rev' : 'cont';
     const sess = sessOf(l.tt), a = G.atr[lastClosed(G, l.tt)] || R.a;
-    let st = null; if (VD) { const c = VD.cell(e => e.g === g && e.call === call && e.sess === sess); st = c.n >= 30 ? { ...c, local: true } : { ...VD.cell(e => e.g === g && e.call === call), local: false }; }
+    let st = null; if (VD) { const c = VD.cell(e => e.g === g && e.call === call && e.sess === sess); st = c.n >= 30 ? { ...c, local: true } : { ...VD.cell(e => e.g === g && e.call === call), local: false }; } const fr = VD ? VD.fair(e => e.g === g && e.call === call) : null;
     const after = agg(S.m5, l.tt, Infinity), res = after ? (side > 0 ? (after.l <= l.p - a ? 'rev' : after.h >= l.p + a ? 'cont' : null) : (after.h >= l.p + a ? 'rev' : after.l <= l.p - a ? 'cont' : null)) : null;
     Fi = Fi || indOf(F.bars); const si = closed ? i : Math.max(0, lastClosed(F, now)), sg = signalsAt(F, Fi, si, closed ? b.t + M15 : now), dir = call === 'rev' ? -side : side;
     const ag = sg ? sg.map(s => s * dir) : null, sc = ag ? ag.reduce((t, x) => t + x, 0) : null, bk = VD && sc != null ? VD.byScore.find(x => x.f(sc)) : null;
-    out.push({ l, g, side, call, closed, closeAt: b.t + M15, sess, a, st, res, ag, sc, bk, target: call === 'rev' ? l.p - side * a : l.p + side * a, inval: call === 'rev' ? l.p + side * a : l.p - side * a });
+    out.push({ l, g, side, call, fr, closed, closeAt: b.t + M15, sess, a, st, res, ag, sc, bk, target: call === 'rev' ? l.p - side * a : l.p + side * a, inval: call === 'rev' ? l.p + side * a : l.p - side * a });
   }
   const seen = new Set(); return out.sort((x, y) => y.l.tt - x.l.tt).filter(x => { const k = x.g + ':' + x.l.p.toFixed(1); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 4);
 }
@@ -483,5 +523,5 @@ function cot() {
   return R.map((r, i) => { const net = r.mmL - r.mmS, w = R.slice(Math.max(0, i - 155), i + 1).map(x => x.mmL - x.mmS); return { ...r, net, ch: i ? net - (R[i - 1].mmL - R[i - 1].mmS) : null, pct: w.filter(x => x <= net).length / w.length }; });
 }
 
-window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, offVer: () => offVer, SIGN, loadF15, verdicts: () => VD, verdictsNow, sweepStats, sweeps: () => SW, sweepsNow, SWG, src: () => SRC, setUserOff, userOff: () => SRC === 'xau' ? spotOff : 0, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
+window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, offVer: () => offVer, FEAT, SIGN, loadF15, verdicts: () => VD, verdictsNow, sweepStats, sweeps: () => SW, sweepsNow, SWG, src: () => SRC, setUserOff, userOff: () => SRC === 'xau' ? spotOff : 0, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
 })();
