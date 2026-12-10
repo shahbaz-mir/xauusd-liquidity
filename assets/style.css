@@ -163,3 +163,10 @@ svg text{fill:var(--ink2);font-size:11px}
 .calpop input{flex:1;min-width:0;height:34px;border:1px solid var(--line);border-radius:8px;padding:0 10px;font:inherit;background:var(--card2);color:var(--ink)}
 .btn{height:34px;border:0;border-radius:8px;padding:0 14px;font:inherit;font-weight:600;background:var(--accent);color:#fff;cursor:pointer}
 .btn.ghost{background:var(--card2);color:var(--ink2);border:1px solid var(--line);height:30px;font-size:12.5px}
+/* full screen charts */
+.fsbtn{font-size:12px;padding:4px 10px;white-space:nowrap}
+.card:fullscreen,.card.fs{margin:0;border-radius:0;border:0;width:100vw;height:100vh;overflow:auto;background:var(--card)}
+.card.fs{position:fixed;inset:0;z-index:200}
+.card:fullscreen .chartbox,.card.fs .chartbox{height:calc(100vh - 110px)}
+.card:fullscreen #hmc,.card.fs #hmc{height:calc(100vh - 110px)!important}
+.card:fullscreen [id^="xc-"],.card.fs [id^="xc-"]{height:calc(100vh - 60px)!important}

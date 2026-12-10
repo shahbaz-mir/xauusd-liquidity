@@ -426,6 +426,24 @@ function zoneCardHTML(list) {
       </div></div>`;
   }).join('') + (Z ? `<p class="note" style="margin:8px 0 0">Over the last ${Z.days} trading days, zone break + 1m shift signals won <b>${pc(Z.all.all.p)}</b> (${Z.all.all.w + Z.all.all.l} decided trades, 1 ATR target vs 1 ATR stop from the entry). A small sample: treat it as context, not a sure entry.</p>` : '');
 }
+/* ---------- full screen for every chart card (Esc to exit) ---------- */
+function toggleFS(c) {
+  if (document.fullscreenElement) return document.exitFullscreen();
+  if (c.classList.contains('fs')) { c.classList.remove('fs'); return fsLabel(); }
+  if (c.requestFullscreen) c.requestFullscreen().catch(() => { c.classList.add('fs'); fsLabel(); }); else { c.classList.add('fs'); fsLabel(); }
+}
+function fsText() { document.querySelectorAll('.fsbtn').forEach(b => { const c = b.closest('.card'), on = document.fullscreenElement === c || c.classList.contains('fs'), t = on ? '✕ Exit full screen' : '⤢ Full screen'; if (b.textContent !== t) b.textContent = t; }); }
+function fsLabel() { fsText(); window.dispatchEvent(new Event('resize')); }
+function addExpand() {
+  document.querySelectorAll('#main .card').forEach(c => { if (c.dataset.fx || !c.querySelector('.chartbox, #hmc, [id^="xc-"]')) return; const hd = c.querySelector(':scope > .hd'); if (!hd) return; c.dataset.fx = 1;
+    let r = hd.querySelector(':scope > .right'); if (!r) { r = document.createElement('span'); r.className = 'right'; hd.appendChild(r); }
+    const b = document.createElement('button'); b.className = 'btn fsbtn'; b.type = 'button'; b.title = 'Open this chart full screen (Esc to exit)'; b.onclick = () => toggleFS(c); r.appendChild(b); });
+  fsText();
+}
+document.addEventListener('fullscreenchange', fsLabel);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') document.querySelectorAll('.card.fs').forEach(c => { c.classList.remove('fs'); fsLabel(); }); });
+{ let q = 0; new MutationObserver(() => { if (!q) q = requestAnimationFrame(() => { q = 0; addExpand(); }); }).observe(document.getElementById('main'), { childList: true, subtree: true }); }
+
 /* ---------- routing and loop ---------- */
 function route() {
   if (!R) return; const h = location.hash.replace(/^#\/?/, ''), [name, arg] = h.split('/');
