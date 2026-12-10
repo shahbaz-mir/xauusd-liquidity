@@ -78,7 +78,7 @@ function takenAfter(S, p, side, t0) { const B = S.bars; for (let i = Math.max(0,
 /* ---------- state ---------- */
 const raw = {}, S = {}; let spotOff = 0, spotOk = false, flows = null, flowsSrc = '', offVer = 0;
 const shift = bars => bars.map(b => ({ ...b, o: b.o + spotOff, h: b.h + spotOff, l: b.l + spotOff, c: b.c + spotOff }));
-function rebuild() { S.h1 = series(shift(raw.h1), H); S.m15 = series(shift(raw.m15), M15); S.m5 = series(shift(raw.m5), M5); }
+function rebuild() { S.h1 = series(shift(raw.h1), H); S.m15 = series(shift(raw.m15), M15); S.m5 = series(shift(raw.m5), M5); S.m1 = series(shift(raw.m1 || []), 60e3); }
 async function spot() { // only for the PAXG fallback: shift PAXG onto spot with a fresh spot quote
   if (SRC === 'xau') { spotOk = true; return; } // in XAU mode spotOff is only the user's broker calibration
   const src = [async () => +(await (await fetch(FAPI + 'premiumIndex?symbol=XAUUSDT')).json()).indexPrice,
@@ -99,18 +99,18 @@ async function boot(progress) {
   try { await xk('5m', 2); SRC = 'xau'; spotOff = userOff(); } catch (e) { SRC = 'paxg'; }
   let done = 0; const tot = 11, tick = () => progress && progress(Math.min(1, ++done / tot));
   const one = async int => { const x = await getK(int, 1000); tick(); return x; };
-  const [h1, m15, m5] = await Promise.all([hist('1h', 9, tick), one('15m'), one('5m')]);
-  raw.h1 = h1; raw.m15 = m15; raw.m5 = m5;
+  const [h1, m15, m5, m1] = await Promise.all([hist('1h', 9, tick), one('15m'), one('5m'), getK('1m', 1000).catch(() => [])]);
+  raw.h1 = h1; raw.m15 = m15; raw.m5 = m5; raw.m1 = m1;
   await Promise.all([spot(), loadFlows()]);
   rebuild(); stats();
 }
 async function refresh() {
-  const [h1, m15, m5] = await Promise.all([getK('1h', 3), getK('15m', 3), getK('5m', 3)]);
-  raw.h1 = merge(raw.h1, h1); raw.m15 = merge(raw.m15, m15); raw.m5 = merge(raw.m5, m5); rebuild();
+  const [h1, m15, m5, m1] = await Promise.all([getK('1h', 3), getK('15m', 3), getK('5m', 3), getK('1m', 3)]);
+  raw.h1 = merge(raw.h1, h1); raw.m15 = merge(raw.m15, m15); raw.m5 = merge(raw.m5, m5); raw.m1 = merge(raw.m1, m1); rebuild();
 }
 function tick(px) { // live price (XAU index, or PAXG in fallback mode): update the forming 5m/15m/1h candles
   const p = px, now = Date.now(); let fresh = false; // same units as the raw candles
-  for (const [k, tf] of [['m5', M5], ['m15', M15], ['h1', H]]) {
+  for (const [k, tf] of [['m1', 60e3], ['m5', M5], ['m15', M15], ['h1', H]]) {
     const a = raw[k]; if (!a || !a.length) continue; const t = Math.floor(now / tf) * tf; let b = a.at(-1);
     if (b.t < t) { b = { t, o: b.c, h: b.c, l: b.c, c: b.c, v: 0, tb: 0 }; a.push(b); fresh = true; }
     if (b.t === t) { b.c = p; b.h = Math.max(b.h, p); b.l = Math.min(b.l, p); }

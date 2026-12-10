@@ -32,13 +32,14 @@ class LChart {
     requestAnimationFrame(loop);
   }
   setTf(tf) {
-    this.opt.tf = tf; const S = LQ.S[{ '5m': 'm5', '15m': 'm15', '1h': 'h1' }[tf]], n = { '5m': 576, '15m': 672, '1h': 720 }[tf];
+    if (tf === '1m' && !(LQ.S.m1 && LQ.S.m1.bars.length)) tf = '5m';
+    this.opt.tf = tf; const S = LQ.S[{ '1m': 'm1', '5m': 'm5', '15m': 'm15', '1h': 'h1' }[tf]], n = { '1m': 1000, '5m': 576, '15m': 672, '1h': 720 }[tf];
     this.cs.setData(S.bars.slice(-n).map(b => ({ time: nyTime(b.t), open: b.o, high: b.h, low: b.l, close: b.c })));
     this.lastT = S.bars.at(-1).t; this.ver = LQ.offVer(); this.sig = '';
   }
   live() { // move the forming candle; redraw history if the spot calibration changed
     if (this.ver !== LQ.offVer()) return this.setTf(this.opt.tf);
-    const S = LQ.S[{ '5m': 'm5', '15m': 'm15', '1h': 'h1' }[this.opt.tf]], B = S.bars;
+    const S = LQ.S[{ '1m': 'm1', '5m': 'm5', '15m': 'm15', '1h': 'h1' }[this.opt.tf]], B = S.bars;
     for (const b of B.slice(-2)) { if (b.t < this.lastT) continue; try { this.cs.update({ time: nyTime(b.t), open: b.o, high: b.h, low: b.l, close: b.c }); this.lastT = b.t; } catch (e) { return this.setTf(this.opt.tf); } }
   }
   destroy() { try { this.chart.remove(); } catch (e) { } }
@@ -125,7 +126,7 @@ P.overview = {
   mount(m) {
     m.innerHTML = ptitle('Gold liquidity overview', 'Where the stops and resting orders sit around XAU/USD right now, from every liquidity map combined. Levels that several maps agree on are merged into one row.') +
       '<div class="kpis" id="kp"></div><div class="grid2"><div><div class="card"><div class="hd"><h3>Liquidity ladder</h3><span class="sub">untaken levels, nearest first</span></div><div class="bd flush" id="lad"></div></div></div><div><div class="card"><div class="hd"><h3>Draw on liquidity</h3><span class="sub">strongest pool each side</span></div><div class="bd" id="dol"></div></div><div class="card"><div class="hd"><h3>Maps at a glance</h3><span class="right"><a href="#/maps">All maps →</a></span></div><div class="bd flush" id="mg"></div></div></div></div>' +
-      `<div class="card"><div class="hd"><h3>Key liquidity on the chart</h3><span class="sub">session pools, equal highs/lows and 3+ map confluence</span><span class="right">${seg('otf', [['5m', '5m'], ['15m', '15m'], ['1h', '1h']], '15m')}<a href="#/chart" style="margin-left:6px">Full chart →</a></span></div><div class="chartbox sm" id="oc"></div></div>`;
+      `<div class="card"><div class="hd"><h3>Key liquidity on the chart</h3><span class="sub">session pools, equal highs/lows and 3+ map confluence</span><span class="right">${seg('otf', [['1m', '1m'], ['5m', '5m'], ['15m', '15m'], ['1h', '1h']], '15m')}<a href="#/chart" style="margin-left:6px">Full chart →</a></span></div><div class="chartbox sm" id="oc"></div></div>`;
     this.ch = new LChart($('oc'), { tf: '15m', maps: new Set(['pools', 'swings', 'gaps', 'options', 'retail']) });
     onSeg('otf', v => { this.ch.setTf(v); this.ch.levels(R); });
   },
@@ -156,7 +157,7 @@ P.chart = {
     const st = JSON.parse(localStorage.getItem('lq-maps') || 'null') || ['pools', 'swings', 'fvg', 'gaps', 'vp'];
     this.maps = new Set(st); this.taken = false;
     m.innerHTML = ptitle('Liquidity chart', 'Switch maps on and off. Labels never overlap: nearby levels share one label, and when space runs out only the strongest are named.') +
-      `<div class="card"><div class="hd"><h3>XAU/USD</h3><span class="sub" id="csub"></span><span class="right">${seg('ctf', [['5m', '5m'], ['15m', '15m'], ['1h', '1h']], '15m')}<div class="seg"><button id="tk">Show taken</button></div><div class="seg"><button id="allm">All</button><button id="nonem">None</button></div></span></div>` +
+      `<div class="card"><div class="hd"><h3>XAU/USD</h3><span class="sub" id="csub"></span><span class="right">${seg('ctf', [['1m', '1m'], ['5m', '5m'], ['15m', '15m'], ['1h', '1h']], '15m')}<div class="seg"><button id="tk">Show taken</button></div><div class="seg"><button id="allm">All</button><button id="nonem">None</button></div></span></div>` +
       `<div class="chipsel" id="cm">${MAPS.map(x => `<label class="${this.maps.has(x.id) ? 'on' : ''}" data-id="${x.id}">${sw(x.id)}${esc(x.name)}</label>`).join('')}</div><div class="chartbox" id="cc"></div>` +
       `<div class="legend"><span><span class="sw" style="background:var(--f-structure)"></span>Structure</span><span><span class="sw" style="background:var(--f-imbalance)"></span>Imbalance</span><span><span class="sw" style="background:var(--f-volume)"></span>Volume & flow</span><span><span class="sw" style="background:var(--f-reference)"></span>Reference</span><span><span class="sw" style="background:var(--f-positioning)"></span>Positioning</span><span>Solid line = stronger level, dashed = minor, shaded = zone</span></div></div>` +
       '<div class="card"><div class="hd"><h3>Levels shown</h3><span class="sub">within 3 ATR of price</span></div><div class="bd flush" id="ct"></div></div>';
@@ -179,7 +180,7 @@ P.confluence = {
   mount(m) {
     this.band = .15;
     m.innerHTML = ptitle('Confluence zones', 'Every untaken level from all 13 maps, grouped where they sit close together. The more different maps agree on a price, the more orders are likely resting there.') +
-      `<div class="card"><div class="hd"><h3>Zones on the chart</h3><span class="sub">2 or more maps agreeing</span><span class="right">${seg('zb', [['.1', 'Tight'], ['.15', 'Normal'], ['.25', 'Wide']], '.15')}${seg('ztf', [['5m', '5m'], ['15m', '15m'], ['1h', '1h']], '15m')}</span></div><div class="chartbox" id="zc"></div></div>` +
+      `<div class="card"><div class="hd"><h3>Zones on the chart</h3><span class="sub">2 or more maps agreeing</span><span class="right">${seg('zb', [['.1', 'Tight'], ['.15', 'Normal'], ['.25', 'Wide']], '.15')}${seg('ztf', [['1m', '1m'], ['5m', '5m'], ['15m', '15m'], ['1h', '1h']], '15m')}</span></div><div class="chartbox" id="zc"></div></div>` +
       '<div class="card"><div class="hd"><h3>All zones</h3><span class="sub" id="zsub"></span></div><div class="bd flush" id="zt"></div></div>';
     this.ch = new LChart($('zc'), { tf: '15m', zones: [] });
     onSeg('zb', v => { this.band = +v; this.update(); }); onSeg('ztf', v => { this.ch.setTf(v); this.update(); });
@@ -203,7 +204,7 @@ P.map = {
     const M = MAP[id]; if (!M) { location.hash = '#/maps'; return; } this.id = id; this.taken = false;
     const side = ['vp', 'delta', 'liq', 'options', 'retail'].includes(id);
     m.innerHTML = ptitle(`${sw(id).replace('class="sw"', 'class="sw" style="width:14px;height:14px;display:inline-block;margin-right:10px;vertical-align:2px;background:var(--f-' + M.fam + ')"')}${esc(M.name)}`, esc(M.desc)) + '<div class="kpis" id="mk" style="grid-template-columns:repeat(4,minmax(0,1fr))"></div>' +
-      `<div class="card"><div class="hd"><h3>${esc(M.name)} on the chart</h3><span class="right">${seg('mtf', [['5m', '5m'], ['15m', '15m'], ['1h', '1h']], id === 'fvg' || id === 'gaps' || id === 'pivots' ? '1h' : '15m')}<div class="seg"><button id="mtk"${this.taken ? ' class="on"' : ''}>Show taken</button></div></span></div><div class="${side ? 'two' : ''}"><div class="chartbox" id="mcc"></div>${side ? '<div class="aside" id="mside"></div>' : ''}</div></div>` +
+      `<div class="card"><div class="hd"><h3>${esc(M.name)} on the chart</h3><span class="right">${seg('mtf', [['1m', '1m'], ['5m', '5m'], ['15m', '15m'], ['1h', '1h']], id === 'fvg' || id === 'gaps' || id === 'pivots' ? '1h' : '15m')}<div class="seg"><button id="mtk"${this.taken ? ' class="on"' : ''}>Show taken</button></div></span></div><div class="${side ? 'two' : ''}"><div class="chartbox" id="mcc"></div>${side ? '<div class="aside" id="mside"></div>' : ''}</div></div>` +
       '<div class="card"><div class="hd"><h3>Every level</h3><span class="sub" id="msub"></span></div><div class="bd flush" id="mt"></div></div>';
     this.ch = new LChart($('mcc'), { tf: id === 'fvg' || id === 'gaps' || id === 'pivots' ? '1h' : '15m', maps: new Set([id]), taken: this.taken });
     onSeg('mtf', v => { this.ch.setTf(v); this.ch.levels(R); });
