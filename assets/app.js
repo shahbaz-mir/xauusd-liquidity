@@ -52,10 +52,18 @@ class LChart {
       R.levels.forEach(l => { if (!o.maps.has(l.map) || (!l.live && !o.taken) || Math.abs(l.p - R.c) > lim) return; items.push({ p: l.p, lo: l.lo, hi: l.hi, w: l.w, col: mapColor(l.map), txt: l.short, fam: MAP[l.map].fam, dim: !l.live, solid: l.w >= 1.5 }); });
     }
     if (!o.zones || o.showCalls) { for (const v of LQ.verdictsNow(R).slice(0, 2)) { if (v.res) continue; items.push({ p: v.target, w: 3, col: v.call === 'rev' ? css('--f-structure') : css('--f-positioning'), txt: `${v.call === 'rev' ? 'Reversal' : 'Continuation'} target`, solid: false }); } }
+    // OB+: liquidity sitting inside an untouched order block is merged into the block's label
+    const OBs = R.levels.filter(l => l.map === 'ob' && l.live && l.lo != null), pad = .03 * R.a, inOB = p => OBs.find(b => p >= b.lo - pad && p <= b.hi + pad);
+    if (o.zones) items.forEach(it => { if (it.lo == null ? inOB(it.p) : OBs.some(b => b.lo <= it.hi + pad && b.hi >= it.lo - pad)) { it.txt = 'OB+ · ' + it.txt; it.obp = true; } });
+    else for (const ob of items.filter(it => it.lo != null && it.txt && / OB$/.test(it.txt))) {
+      const inside = items.filter(it => it !== ob && !it.merged && !(it.lo != null && / OB$/.test(it.txt || '')) && it.p >= ob.lo - pad && it.p <= ob.hi + pad && it.txt && !/target$/.test(it.txt));
+      if (!inside.length) continue; inside.forEach(it => it.merged = true); const names = [...new Set(inside.map(it => it.txt))];
+      ob.txt = `OB+ · ${ob.txt} · ${names.slice(0, 3).join(' · ')}${names.length > 3 ? ` +${names.length - 3}` : ''}`; ob.obp = true; ob.w += inside.reduce((t, x) => t + x.w, 0); ob.solid = true;
+    }
     // one label for levels within 0.06 ATR of each other
     items.sort((x, y) => x.p - y.p); const groups = [];
-    for (const it of items) { const g = groups.at(-1); if (g && it.p - g.p0 <= .06 * R.a && !it.lo && !g.lo) { g.list.push(it); g.p = (g.p * (g.list.length - 1) + it.p) / g.list.length; } else groups.push({ p0: it.p, p: it.p, lo: it.lo, hi: it.hi, list: [it] }); }
-    groups.forEach(g => { g.w = g.list.reduce((t, x) => t + x.w, 0); g.dim = g.list.every(x => x.dim); g.col = g.list.slice().sort((x, y) => y.w - x.w)[0].col; });
+    for (const it of items.filter(x => !x.merged)) { const g = groups.at(-1); if (g && it.p - g.p0 <= .06 * R.a && !it.lo && !g.lo) { g.list.push(it); g.p = (g.p * (g.list.length - 1) + it.p) / g.list.length; } else groups.push({ p0: it.p, p: it.p, lo: it.lo, hi: it.hi, list: [it] }); }
+    groups.forEach(g => { g.w = g.list.reduce((t, x) => t + x.w, 0); g.obp = g.list.some(x => x.obp); g.dim = g.list.every(x => x.dim); g.col = g.list.slice().sort((x, y) => y.w - x.w)[0].col; });
     try { const tf = { '1m': 60e3, '5m': LQ.M5, '15m': LQ.M15, '1h': LQ.H }[this.opt.tf]; this.cs.setMarkers(LQ.verdictsNow(R).slice(0, 3).map(v => ({ time: nyTime(Math.floor(v.l.tt / tf) * tf), position: v.side > 0 ? 'aboveBar' : 'belowBar', color: v.call === 'rev' ? css('--f-structure') : css('--f-positioning'), shape: v.call === 'rev' ? (v.side > 0 ? 'arrowDown' : 'arrowUp') : (v.side > 0 ? 'arrowUp' : 'arrowDown'), text: `${v.call === 'rev' ? 'Rev' : 'Cont'}${v.fr ? ' ' + pc(v.fr.p) : ''}` })).sort((p, q) => p.time - q.time)); } catch (e) { console.error(e); }
     for (const it of items) this.lines.push(this.cs.createPriceLine({ price: it.p, color: it.col + (it.dim ? '55' : it.solid ? 'bb' : '77'), lineWidth: it.w >= 2 ? 2 : 1, lineStyle: it.solid ? 0 : 2, axisLabelVisible: false, title: '' }));
     this.groups = groups; this.sig = '';
@@ -76,10 +84,10 @@ class LChart {
     L.sort((a, b) => a.y - b.y); L.forEach((x, i) => { x.ly = i ? Math.max(x.y, L[i - 1].ly + GAP) : Math.max(x.y, 9); });
     if (L.length && L.at(-1).ly > th - 9) { L.at(-1).ly = th - 9; for (let i = L.length - 2; i >= 0; i--) L[i].ly = Math.min(L[i].ly, L[i + 1].ly - GAP); }
     for (const x of L) {
-      const g = x.g, names = [...new Set(g.list.map(i => i.txt))], txt = names.length > 3 ? names.slice(0, 3).join(' · ') + ` +${names.length - 3}` : names.join(' · ');
+      const g = x.g, names = [...new Set(g.list.map(i => i.txt))], txt = g.obp && names.length === 1 ? names[0] : names.length > 3 ? names.slice(0, 3).join(' · ') + ` +${names.length - 3}` : names.join(' · ');
       const sub = g.list[0].sub ? `<span class="pp">${esc(g.list[0].sub)}</span>` : '';
       if (Math.abs(x.ly - x.y) > 2) html += `<div class="lead" style="top:${x.y}px;right:0;width:6px;background:${g.col}"></div>`;
-      html += `<div class="lab${g.dim ? ' dim' : ''}" style="top:${x.ly}px;right:8px"><span class="sw" style="background:${g.col}"></span>${esc(txt)}${sub}<span class="pp">${money(g.p)}</span></div>`;
+      html += `<div class="lab${g.dim ? ' dim' : ''}${g.obp ? ' obp' : ''}" style="top:${x.ly}px;right:8px"><span class="sw" style="background:${g.col}"></span>${esc(txt)}${sub}<span class="pp">${money(g.p)}</span></div>`;
     }
     this.ov.innerHTML = html;
   }
@@ -108,7 +116,8 @@ function onSeg(id, f) { $(id).addEventListener('click', e => { const b = e.targe
 function chipsFor(z, max = 5) { const seen = new Set(), out = []; z.items.slice().sort((a, b) => b.w - a.w).forEach(l => { const k = l.map + l.short; if (seen.has(k)) return; seen.add(k); out.push(tag(l.map, l.short)); }); return out.slice(0, max).join('') + (out.length > max ? `<span class="tag">+${out.length - max}</span>` : ''); }
 function ladderHTML(n = 7) {
   const zs = Z.filter(z => z.datr <= 3), up = zs.filter(z => z.pos > 0).sort((a, b) => a.p - b.p).slice(0, n).reverse(), dn = zs.filter(z => z.pos < 0).sort((a, b) => b.p - a.p).slice(0, n);
-  const row = (z, cls) => `<div class="row ${cls}"><div class="p">${money(z.p)}</div><div class="tags">${chipsFor(z)}</div><div class="d">${z.pos > 0 ? '+' : '−'}$${money(Math.abs(z.p - R.c))} · ${z.datr.toFixed(2)} ATR</div><div class="pr">${pc(z.ch1)}<div class="bar"><i style="width:${Math.round((z.ch1 || 0) * 100)}%"></i></div></div></div>`;
+  const OBs = R.levels.filter(l => l.map === 'ob' && l.live && l.lo != null), pad = .03 * R.a, obPlus = z => z.items.some(i => i.map !== 'ob') && OBs.some(b => z.lo <= b.hi + pad && z.hi >= b.lo - pad);
+  const row = (z, cls) => `<div class="row ${cls}"><div class="p">${money(z.p)}</div><div class="tags">${obPlus(z) ? '<span class="tag" style="border-color:var(--f-structure);color:var(--f-structure);font-weight:800" title="liquidity inside an untouched order block">OB+</span>' : ''}${chipsFor(z)}</div><div class="d">${z.pos > 0 ? '+' : '−'}$${money(Math.abs(z.p - R.c))} · ${z.datr.toFixed(2)} ATR</div><div class="pr">${pc(z.ch1)}<div class="bar"><i style="width:${Math.round((z.ch1 || 0) * 100)}%"></i></div></div></div>`;
   return `<div class="ladder"><div class="head"><span>Price</span><span>Liquidity at this price</span><span>Distance</span><span>Hit in 1h</span></div>${up.map(z => row(z, 'above')).join('') || '<div class="empty">No untaken liquidity above within 3 ATR</div>'}<div class="now"><span class="num">${money(R.c)}</span><span>Current price</span><span style="font-weight:500;font-size:12px">1h ATR $${money(R.a)}</span></div>${dn.map(z => row(z, 'below')).join('') || '<div class="empty">No untaken liquidity below within 3 ATR</div>'}</div>`;
 }
 function draws() { // the likeliest strong pool on each side
@@ -123,7 +132,7 @@ function levelTable(list, opts = {}) {
 function fmtAgo(t) { const m = Math.round((Date.now() - t) / 60e3); return m < 60 ? m + ' min ago' : m < 48 * 60 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' days ago'; }
 
 /* ---------- pages ---------- */
-const P = {}; window.LQUI = { P, seg, onSeg, ptitle, money, $, basis: () => basis, R: () => R };
+const P = {}; window.LQUI = { P, seg, onSeg, ptitle, money, $, basis: () => basis, R: () => R, page: () => page };
 P.overview = {
   mount(m) {
     m.innerHTML = ptitle('Gold liquidity overview', 'Where the stops and resting orders sit around XAU/USD right now, from every liquidity map combined. Levels that several maps agree on are merged into one row.') +
