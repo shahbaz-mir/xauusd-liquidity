@@ -314,30 +314,40 @@ function route() {
 function recompute() { R = LQ.compute(); Z = LQ.confluence(R); }
 function update() { recompute(); header(); sidebar(); try { page && page.update(); } catch (e) { console.error(e); } }
 
-let ws = null, lastPaint = 0, wsTries = 0, lastMsg = 0, mid = null, basis = null;
+let ws = null, lastPaint = 0, wsTries = 0, lastMsg = 0, mid = null, midAt = 0, basis = null, feedName = 'connecting';
 const WSX = ['wss://fstream.binance.com/ws/xauusdt@bookTicker', 'wss://fstream.binance.com/stream?streams=xauusdt@bookTicker'], WSP = ['wss://data-stream.binance.vision/ws/paxgusdt@aggTrade', 'wss://stream.binance.com:9443/ws/paxgusdt@aggTrade', 'wss://stream.binance.com:443/ws/paxgusdt@aggTrade'];
 const WSH = () => LQ.src() === 'xau' ? WSX : WSP;
 function onPrice(p) {
-  LQ.tick(p); lastMsg = Date.now(); const now = Date.now();
+  LQ.tick(p); lastMsg = Date.now(); tickN++; const now = Date.now();
   if (now - lastPaint > 100) { lastPaint = now; const c = LQ.S.m5.bars.at(-1).c; $('px').textContent = money(c); if (lastPx != null) $('px').style.color = c > lastPx ? '#5fe39a' : c < lastPx ? '#ff8a8a' : ''; lastPx = c; if (page && page.ch) page.ch.live(); }
 }
 // when the trade stream is down or quiet, poll the last price every 3 seconds so the chart keeps moving
-setInterval(async () => { if (!R || Date.now() - lastMsg < 8000) return; try { const x = LQ.src() === 'xau'; const r = await fetch(x ? 'https://fapi.binance.com/fapi/v1/premiumIndex?symbol=XAUUSDT' : 'https://data-api.binance.vision/api/v3/ticker/price?symbol=PAXGUSDT', { cache: 'no-store' }); const j = await r.json(), px = +(x ? j.indexPrice : j.price); if (px > 0) { onPrice(px); $('live').innerHTML = '<span class="dot" style="background:#f5c542"></span>Polling'; } } catch (e) { } }, 3000);
+setInterval(async () => { if (!R || Date.now() - lastMsg < 8000) return; try { const x = LQ.src() === 'xau'; const r = await fetch(x ? 'https://fapi.binance.com/fapi/v1/premiumIndex?symbol=XAUUSDT' : 'https://data-api.binance.vision/api/v3/ticker/price?symbol=PAXGUSDT', { cache: 'no-store' }); const j = await r.json(), px = +(x ? j.indexPrice : j.price); if (px > 0) { onPrice(px); } } catch (e) { } }, 3000);
 async function measureBasis() {
   if (LQ.src() !== 'xau') return;
-  try { const F = 'https://fapi.binance.com/fapi/v1/', [pi, bt] = await Promise.all([fetch(F + 'premiumIndex?symbol=XAUUSDT', { cache: 'no-store' }).then(r => r.json()), fetch(F + 'ticker/bookTicker?symbol=XAUUSDT', { cache: 'no-store' }).then(r => r.json())]);
-    const x = (+bt.bidPrice + +bt.askPrice) / 2 - +pi.indexPrice; if (isFinite(x)) basis = basis == null ? x : basis * .6 + x * .4;
-    if (mid == null || Date.now() - lastMsg > 5000) onPrice(+pi.indexPrice); } catch (e) { }
+  try {
+    const pi = await fetch('https://fapi.binance.com/fapi/v1/premiumIndex?symbol=XAUUSDT', { cache: 'no-store' }).then(r => r.json()), ix = +pi.indexPrice;
+    if (!(ix > 0)) return;
+    // basis = the perpetual's live mid (from the stream) minus the spot index; falls back to mark minus index
+    const ref = mid != null && Date.now() - midAt < 3000 ? mid : +pi.markPrice, x = ref - ix;
+    if (isFinite(x) && Math.abs(x) < 50) basis = basis == null ? x : basis * .6 + x * .4;
+    if (mid == null || Date.now() - lastMsg > 5000) onPrice(ix);
+  } catch (e) { }
 }
 setInterval(measureBasis, 2000);
+// tick counter for the badge, so it is visible whether real-time ticks arrive
+let tickN = 0;
+setInterval(() => { const n = tickN; tickN = 0; const el = $('live'); if (!el) return; const fast = n >= 3, col = fast ? '#5fe39a' : n ? '#f5c542' : '#f06464';
+  el.innerHTML = `<span class="dot" style="background:${col}"></span>${fast ? 'Live' : n ? 'Slow' : 'No ticks'} · ${n}/s`; el.title = `${n} price updates in the last second · feed: ${feedName}`; }, 1000);
+
 function openWS() {
   try { ws = new WebSocket(WSH()[wsTries % WSH().length]); } catch (e) { wsTries++; return setTimeout(openWS, 3000); }
   ws.onmessage = ev => { const m = JSON.parse(ev.data), j = m.data || m; let p;
     // XAU: the perpetual's best bid/ask (every change, many times a second) minus its basis to the spot index,
     // so the candle moves on every quote but stays on the spot price. The basis is re-measured every 2 seconds.
-    if (j.e === 'bookTicker') { mid = (+j.b + +j.a) / 2; if (basis == null) return; p = mid - basis; }
-    else p = +j.p; if (!isFinite(p)) return; onPrice(p); if ($('live').textContent !== 'Live') $('live').innerHTML = '<span class="dot"></span>Live'; };
-  ws.onopen = () => { wsTries = 0; };
+    if (j.e === 'bookTicker') { mid = (+j.b + +j.a) / 2; midAt = Date.now(); if (basis == null) return; p = mid - basis; }
+    else p = +j.p; if (!isFinite(p)) return; onPrice(p); };
+  ws.onopen = () => { wsTries = 0; feedName = ws.url.replace(/^wss:\/\/([^/]+).*?(\w+@\w+).*$/, '$1 $2'); };
   ws.onclose = () => { wsTries++; setTimeout(openWS, Math.min(20e3, 2e3 * Math.ceil(wsTries / WSH().length))); };
   ws.onerror = () => { try { ws.close(); } catch (e) { } };
 }
