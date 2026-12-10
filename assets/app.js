@@ -462,11 +462,23 @@ async function autoTick() {
     const mids = []; for (const q of j || []) for (const s of q.spreadProfilePrices || []) if (+s.bid > 0 && +s.ask > 0) mids.push((+s.bid + +s.ask) / 2);
     if (!mids.length) throw new Error('no quote'); mids.sort((a, b) => a - b); const mid = mids[mids.length >> 1];
     const base = LQ.S.m5.bars.at(-1).c - LQ.userOff(), o = +(mid - base).toFixed(2);
-    if (Math.abs(o) <= 20 && Math.abs(o - LQ.userOff()) >= .1) applyCal(o, true);
+    if (Math.abs(o) <= 20 && Math.abs(o - LQ.userOff()) >= .3) applyCal(o, true);
     autoStat = `Auto-matched to dealer spot (Swissquote ${money(mid)}), usually within a few cents of OANDA.`; calText();
   } catch (e) { autoStat = 'Auto-match source not reachable from this browser; use Match below.'; calText(); }
 }
 setInterval(autoTick, 10000);
+// diagnostics: click the Live badge to see which feeds work in this browser
+$('live').style.cursor = 'pointer';
+$('live').onclick = async () => {
+  const box = $('calpop'); box.hidden = false;
+  const t = async (n, u) => { const t0 = performance.now(); try { const r = await fetch(u, { cache: 'no-store' }); return `${n}: ${r.ok ? 'OK' : 'HTTP ' + r.status} (${Math.round(performance.now() - t0)} ms)`; } catch (e) { return `${n}: BLOCKED`; } };
+  const wsT = u => new Promise(res => { let n = 0; try { const w = new WebSocket(u); w.onmessage = () => n++; setTimeout(() => { try { w.close(); } catch (e) { } res(n); }, 3000); w.onerror = () => res(-1); } catch (e) { res(-1); } });
+  $('calnow').innerHTML = 'Checking feeds…';
+  const [a, b, c, d, w1, w2] = await Promise.all([t('Binance spot index', 'https://fapi.binance.com/fapi/v1/premiumIndex?symbol=XAUUSDT'), t('Binance candles', 'https://data-api.binance.vision/api/v3/ping'), t('Swissquote (auto-match)', 'https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD'), t('Site data', 'data/flows.json'),
+    wsT('wss://fstream.binance.com/ws/xauusdt@bookTicker'), wsT('wss://data-stream.binance.vision/ws/paxgusdt@aggTrade')]);
+  const ws = (n, x) => `${n}: ${x < 0 ? 'BLOCKED' : x + ' msgs in 3 s'}`;
+  $('calnow').innerHTML = `<b>Feed check</b> (screenshot this if prices look wrong)<br>Source: ${LQ.src() === 'xau' ? 'XAU spot index' : 'PAXG fallback'} · basis ${basis == null ? 'not measured' : basis.toFixed(2)} · adjustment ${LQ.userOff().toFixed(2)} (${calMode()})<br>${[a, b, c, d, ws('Live ticks (XAU)', w1), ws('Live ticks (PAXG)', w2)].join('<br>')}<br>${esc(autoStat)}`;
+};
 // OANDA auto-match: every 5 s compare OANDA's XAU_USD mid with the spot index and keep the offset in step
 let OA = null; try { OA = JSON.parse(localStorage.getItem('lq-oanda') || 'null'); } catch (e) { }
 const oaHost = env => env === 'live' ? 'https://api-fxtrade.oanda.com' : 'https://api-fxpractice.oanda.com';
