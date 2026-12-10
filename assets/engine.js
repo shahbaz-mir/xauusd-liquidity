@@ -628,6 +628,30 @@ function verdictsNow(R) {
   const seen = new Set(); return out.sort((x, y) => y.l.tt - x.l.tt).filter(x => { const k = x.g + ':' + x.l.p.toFixed(1); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 4);
 }
 
+/* ---------- anchored VWAPs: volume-weighted average price from key moments (1h bars, perpetual volume) ---------- */
+function avwap(t0) { const x = agg(S.h1, t0, Infinity); return x && x.v > 0 ? { p: x.pv / x.v, sd: Math.sqrt(Math.max(x.pv2 / x.v - (x.pv / x.v) ** 2, 0)), v: x.v } : null; }
+function anchors(T = Date.now()) {
+  const G = S.h1, B = G.bars, k = tradeDay(T), pk = prevTD(k), dw = wd(k), wk0 = addD(k, -((dw + 6) % 7)), p = ny(T), out = [];
+  const ext = (a, b, hi) => { let j = -1; for (let i = Math.max(0, firstAt(G, a)); i >= 0 && i < B.length && B[i].t < b; i++) if (j < 0 || (hi ? B[i].h > B[j].h : B[i].l < B[j].l)) j = i; return j; };
+  const add = (name, why, t) => { if (t != null && t < T && !out.some(o => o.t === t)) { const v = avwap(t); if (v) out.push({ name, why, t, ...v }); } };
+  add('Session open (6 PM)', 'today\'s trading day', at(addD(k, -1), 18));
+  add('Week open', 'Sunday 6 PM', at(addD(wk0, -1), 18));
+  add('Month open', 'first hour of the month', at(Date.UTC(p.y, p.m - 1, 1), 0));
+  const ph = ext(at(addD(pk, -1), 18), at(pk, 17), true), pl = ext(at(addD(pk, -1), 18), at(pk, 17), false);
+  if (ph >= 0) add('Previous day high', 'from the hour of the high', B[ph].t); if (pl >= 0) add('Previous day low', 'from the hour of the low', B[pl].t);
+  const sh = ext(T - 10 * D, T, true), sl = ext(T - 10 * D, T, false);
+  if (sh >= 0) add('10-day high', 'from the hour of the high', B[sh].t); if (sl >= 0) add('10-day low', 'from the hour of the low', B[sl].t);
+  let big = -1; for (let i = Math.max(1, firstAt(G, T - 5 * D)); i >= 0 && i < B.length; i++) if (big < 0 || B[i].v > B[big].v) big = i;
+  if (big >= 0) add('Biggest volume hour (5 days)', 'often an institutional entry', B[big].t);
+  return out;
+}
+// the last NY trading day of the month (and of the quarter) for T
+function monthEnd(T = Date.now()) {
+  const p = ny(T); let d = Date.UTC(p.m === 12 ? p.y + 1 : p.y, p.m === 12 ? 0 : p.m, 1); d = addD(d, -1); while (wd(d) === 0 || wd(d) === 6) d = addD(d, -1);
+  let n = 0, k = tradeDay(T); for (let x = k; x < d; x = addD(x, 1)) if (wd(x) !== 0 && wd(x) !== 6) n++;
+  return { day: d, left: n, quarter: p.m % 3 === 0, year: p.m === 12 };
+}
+
 /* ---------- confluence: levels several maps agree on ---------- */
 function confluence(R, band = .15) {
   const src = R.levels.filter(l => l.live && l.datr <= 3).sort((x, y) => x.p - y.p), zs = [];
@@ -642,5 +666,5 @@ function cot() {
   return R.map((r, i) => { const net = r.mmL - r.mmS, w = R.slice(Math.max(0, i - 155), i + 1).map(x => x.mmL - x.mmS); return { ...r, net, ch: i ? net - (R[i - 1].mmL - R[i - 1].mmS) : null, pct: w.filter(x => x <= net).length / w.length }; });
 }
 
-window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, offVer: () => offVer, FEAT, SIGN, loadF15, verdicts: () => VD, verdictsNow, zones: () => ZS, zonesNow, zoneMss: () => ZM, loadM1Hist, ZB, ZFAM, sweepStats, sweeps: () => SW, sweepsNow, SWG, src: () => SRC, setUserOff, userOff: () => SRC === 'xau' ? spotOff : 0, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
+window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, offVer: () => offVer, FEAT, SIGN, loadF15, verdicts: () => VD, verdictsNow, zones: () => ZS, zonesNow, zoneMss: () => ZM, avwap, anchors, monthEnd, loadM1Hist, ZB, ZFAM, sweepStats, sweeps: () => SW, sweepsNow, SWG, src: () => SRC, setUserOff, userOff: () => SRC === 'xau' ? spotOff : 0, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
 })();

@@ -123,7 +123,7 @@ function levelTable(list, opts = {}) {
 function fmtAgo(t) { const m = Math.round((Date.now() - t) / 60e3); return m < 60 ? m + ' min ago' : m < 48 * 60 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' days ago'; }
 
 /* ---------- pages ---------- */
-const P = {}; window.LQUI = { P, seg, onSeg, ptitle, money, $, basis: () => basis };
+const P = {}; window.LQUI = { P, seg, onSeg, ptitle, money, $, basis: () => basis, R: () => R };
 P.overview = {
   mount(m) {
     m.innerHTML = ptitle('Gold liquidity overview', 'Where the stops and resting orders sit around XAU/USD right now, from every liquidity map combined. Levels that several maps agree on are merged into one row.') +
