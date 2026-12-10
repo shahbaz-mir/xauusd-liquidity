@@ -89,7 +89,7 @@ function sidebar() {
   const cnt = id => R ? R.levels.filter(l => l.map === id && l.live && l.datr <= 3).length : '';
   const on = h => location.hash === h || (h === '#/' && (location.hash === '' || location.hash === '#')) ? ' class="on"' : '';
   const fams = [['structure', 'Structure'], ['imbalance', 'Imbalance'], ['volume', 'Volume & flow'], ['reference', 'Reference levels'], ['positioning', 'Positioning']];
-  $('side').innerHTML = `<div class="grp"><h4>Dashboard</h4><a href="#/"${on('#/')}>Overview</a><a href="#/chart"${on('#/chart')}>Liquidity chart</a><a href="#/confluence"${on('#/confluence')}>Confluence zones<span class="cnt">${Z ? Z.filter(z => z.score >= 2).length : ''}</span></a></div>` +
+  $('side').innerHTML = `<div class="grp"><h4>Dashboard</h4><a href="#/"${on('#/')}>Overview</a><a href="#/chart"${on('#/chart')}>Liquidity chart</a><a href="#/sweeps"${on('#/sweeps')}>After the sweep</a><a href="#/confluence"${on('#/confluence')}>Confluence zones<span class="cnt">${Z ? Z.filter(z => z.score >= 2).length : ''}</span></a></div>` +
     fams.map(([f, n]) => `<div class="grp"><h4>${n}</h4>${MAPS.filter(m => m.fam === f).map(m => `<a href="#/map/${m.id}"${on('#/map/' + m.id)}>${sw(m.id)}${esc(m.name)}<span class="cnt">${cnt(m.id)}</span></a>`).join('')}${f === 'positioning' ? `<a href="#/positioning"${on('#/positioning')}><span class="sw" style="background:var(--ink3)"></span>COT, options & retail</a>` : ''}</div>`).join('') +
     `<div class="grp"><h4>Market</h4><a href="#/hours"${on('#/hours')}>Liquidity by hour</a><a href="#/about"${on('#/about')}>How it works</a></div>`;
   document.querySelectorAll('#tabs a').forEach(a => { const h = a.getAttribute('href'); a.classList.toggle('on', location.hash === h || (h === '#/' && !location.hash.slice(2)) || (h === '#/maps' && location.hash.startsWith('#/map/')) || (h === '#/positioning' && location.hash === '#/cot')); });
@@ -125,7 +125,7 @@ const P = {};
 P.overview = {
   mount(m) {
     m.innerHTML = ptitle('Gold liquidity overview', 'Where the stops and resting orders sit around XAU/USD right now, from every liquidity map combined. Levels that several maps agree on are merged into one row.') +
-      '<div class="kpis" id="kp"></div><div class="grid2"><div><div class="card"><div class="hd"><h3>Liquidity ladder</h3><span class="sub">untaken levels, nearest first</span></div><div class="bd flush" id="lad"></div></div></div><div><div class="card"><div class="hd"><h3>Draw on liquidity</h3><span class="sub">strongest pool each side</span></div><div class="bd" id="dol"></div></div><div class="card"><div class="hd"><h3>Maps at a glance</h3><span class="right"><a href="#/maps">All maps →</a></span></div><div class="bd flush" id="mg"></div></div></div></div>' +
+      '<div class="kpis" id="kp"></div><div class="grid2"><div><div class="card"><div class="hd"><h3>Liquidity ladder</h3><span class="sub">untaken levels, nearest first</span></div><div class="bd flush" id="lad"></div></div></div><div><div class="card"><div class="hd"><h3>Draw on liquidity</h3><span class="sub">strongest pool each side</span></div><div class="bd" id="dol"></div></div><div class="card"><div class="hd"><h3>After the sweep</h3><span class="sub">what usually happens next</span><span class="right"><a href="#/sweeps">Backtest →</a></span></div><div class="bd" id="aft"></div></div><div class="card"><div class="hd"><h3>Maps at a glance</h3><span class="right"><a href="#/maps">All maps →</a></span></div><div class="bd flush" id="mg"></div></div></div></div>' +
       `<div class="card"><div class="hd"><h3>Key liquidity on the chart</h3><span class="sub">session pools, equal highs/lows and 3+ map confluence</span><span class="right">${seg('otf', [['1m', '1m'], ['5m', '5m'], ['15m', '15m'], ['1h', '1h']], '15m')}<a href="#/chart" style="margin-left:6px">Full chart →</a></span></div><div class="chartbox sm" id="oc"></div></div>`;
     this.ch = new LChart($('oc'), { tf: '15m', maps: new Set(['pools', 'swings', 'gaps', 'options', 'retail']) });
     onSeg('otf', v => { this.ch.setTf(v); this.ch.levels(R); });
@@ -145,6 +145,7 @@ P.overview = {
     const dl = (z, sd) => z ? `<div style="display:flex;align-items:center;gap:14px;padding:10px 0;border-bottom:1px solid var(--line2)"><div style="font-size:22px" class="${sd > 0 ? 'up' : 'dn'}">${sd > 0 ? '▲' : '▼'}</div><div style="flex:1;min-width:0"><div style="font-weight:700;font-size:16px" class="num">${money(z.p)} <span class="faint" style="font-size:12px;font-weight:500">${sd > 0 ? 'buy-side' : 'sell-side'} · ${z.score} map${z.score > 1 ? 's' : ''}</span></div><div style="margin-top:4px">${chipsFor(z, 6)}</div></div><div style="text-align:right"><div style="font-weight:700;font-size:18px" class="num">${pc(z.ch1)}</div><div class="faint" style="font-size:11.5px">next hour · ${pc(z.ch4)} in 4h</div></div></div>` : `<div class="empty">No strong pool ${sd > 0 ? 'above' : 'below'} within 3 ATR.</div>`;
     const more = d.up && d.dn ? (d.up.ch1 > d.dn.ch1 + .05 ? 'The pool above is more likely to be reached first.' : d.dn.ch1 > d.up.ch1 + .05 ? 'The pool below is more likely to be reached first.' : 'Both sides are about equally likely in the next hour.') : '';
     $('dol').innerHTML = dl(d.up, 1) + dl(d.dn, -1) + `<p class="note" style="margin:10px 0 0">${more} Chances come from how far price travelled in the next 1 and 4 hours on every ${SESS[R.sess]} hour of the past year, at this distance in ATR.</p>`;
+    $('aft').innerHTML = sweepCardHTML(LQ.sweepsNow(R));
     $('mg').innerHTML = `<table class="t"><thead><tr><th>Map</th><th class="r">Nearest above</th><th class="r">Nearest below</th><th class="r">Untaken</th></tr></thead><tbody>${MAPS.map(m => { const L = R.levels.filter(l => l.map === m.id && l.live), a = L.filter(l => l.pos > 0).sort((x, y) => x.p - y.p)[0], b = L.filter(l => l.pos < 0).sort((x, y) => y.p - x.p)[0];
       return `<tr><td><a href="#/map/${m.id}" style="color:var(--ink);display:inline-flex;align-items:center;gap:8px">${sw(m.id)}${esc(m.name)}</a></td><td class="r num">${a ? `${money(a.p)} <span class="faint">${esc(a.short)}</span>` : '<span class="faint">—</span>'}</td><td class="r num">${b ? `${money(b.p)} <span class="faint">${esc(b.short)}</span>` : '<span class="faint">—</span>'}</td><td class="r num">${L.length || '<span class="faint">0</span>'}</td></tr>`; }).join('')}</tbody></table>`;
     const top = [1, -1].flatMap(sd => Z.filter(z => z.pos === sd && z.datr <= 2.5 && (z.score >= 3 || z.items.some(l => (l.map === 'pools' && !l.ref) || l.eq))).sort((x, y) => y.weight - x.weight).slice(0, 5));
@@ -302,6 +303,54 @@ P.about = {
       `<div class="card"><div class="hd"><h3>Data and odds</h3></div><div class="bd note"><p><b>Prices.</b> Candles are the Binance XAUUSDT index price, a composite of spot gold quotes, so they follow XAU/USD spot (1h for a year, 15m for about 10 days, 5m for about 3 days). Volume and buy/sell delta come from the XAUUSDT perpetual. The live price updates every second. Spot quotes differ by a dollar or two between brokers, so expect small differences against your broker's chart. If that feed is blocked on your network, the site falls back to PAXG/USDT shifted to spot.</p><p><b>"Hit in 1h / 4h".</b> For every hour of the past year, the site measured how far price travelled above and below the hour's close during the next 1 and 4 hours, in units of the 1h ATR, separately for Asia, London, New York AM and New York PM. A level's chance is the share of past hours in the current session where price travelled at least that far. It is a base rate by distance, the same for every map, so compare it with how many maps agree on the level.</p><p><b>Positioning.</b> A GitHub Action runs every hour on weekdays (<code>scripts/flows.cjs</code>) and saves CFTC Commitments of Traders for COMEX gold, the GLD option chain (CBOE, or Tradier with a <code>TRADIER_TOKEN</code> secret) and the Myfxbook community outlook (with <code>MYFXBOOK_EMAIL</code> / <code>MYFXBOOK_PASSWORD</code> secrets) to <code>data/flows.json</code>.</p><p><b>Confluence.</b> Untaken levels from every map within 0.15 ATR of each other are merged. The score is how many different maps put a level there.</p><p>Statistics and indicator levels only. Not financial advice.</p></div></div>`;
   },
   update() {},
+};
+
+/* ---------- after the sweep ---------- */
+const fNYt = t => { const p = LQ.ny(t); return `${String(p.h).padStart(2, '0')}:${String(p.mi).padStart(2, '0')}`; };
+function oddsBar(c) {
+  const w = x => Math.max(0, Math.round(x * 100));
+  return `<div style="display:flex;height:22px;border-radius:6px;overflow:hidden;white-space:nowrap;font-size:11.5px;font-weight:700;color:#fff;margin-top:6px">
+    <div style="width:${w(c.rev)}%;background:var(--f-structure);display:grid;place-items:center" data-tip="Reversal: 1 ATR back the other side first">${w(c.rev) >= 14 ? `Rev ${w(c.rev)}%` : ''}</div>
+    <div style="width:${w(c.cont)}%;background:var(--f-positioning);display:grid;place-items:center" data-tip="Continuation: 1 ATR beyond first">${w(c.cont) >= 14 ? `Cont ${w(c.cont)}%` : ''}</div>
+    <div style="width:${w(c.none)}%;background:var(--line);color:var(--ink2);display:grid;place-items:center" data-tip="Neither within 4 hours">${w(c.none) >= 10 ? `${w(c.none)}%` : ''}</div></div>`;
+}
+function verdict(c, x) {
+  if (c.rev >= c.cont + .1) return `More often <b>reversed</b>: price went 1 ATR back ${x.side > 0 ? 'below' : 'above'} the level (to about <b>${money(x.revTarget)}</b>) before going 1 ATR ${x.side > 0 ? 'higher' : 'lower'}.`;
+  if (c.cont >= c.rev + .1) return `More often <b>continued</b>: price went 1 ATR ${x.side > 0 ? 'higher' : 'lower'} (to about <b>${money(x.contTarget)}</b>) before reversing 1 ATR.`;
+  return 'No clear edge: reversal and continuation happened about equally often.';
+}
+function sweepCardHTML(list) {
+  const S = LQ.sweeps(); if (!S) return '<div class="empty">Backtest not ready.</div>';
+  const sw = S.cell(e => e.swept), br = S.cell(e => !e.swept);
+  const intro = `<p class="note" style="margin:0 0 4px">Past year (${S.n.toLocaleString('en-US')} takes): when a level was <b>swept</b> (the 1h candle closed back inside) price reversed 1 ATR first <b>${pc(sw.rev)}</b> of the time; when it <b>broke</b> (closed beyond) it continued <b>${pc(br.cont)}</b>.</p>`;
+  if (!list.length) return `<div class="empty" style="padding:14px 0">No key level has been taken in the last 4 hours.</div>${intro}`;
+  return list.map(x => {
+    const l = x.l, up = x.side > 0, ago = Math.round((R.T - l.tt) / 60e3);
+    const head = `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><b class="${up ? 'up' : 'dn'}">${up ? '▲' : '▼'} ${esc(l.kind.replace(/ \(also.*\)/, ''))}</b><span class="num"><b>${money(l.p)}</b></span><span class="faint">taken ${fNYt(l.tt)} New York · ${ago < 60 ? ago + ' min' : Math.round(ago / 6) / 10 + ' h'} ago</span>` +
+      (x.closed ? `<span class="st ${x.swept ? 'swept' : 'live'}">${x.swept ? `Swept: 1h closed back ${up ? 'below' : 'above'}` : `Broke: 1h closed ${up ? 'above' : 'below'}`}</span>` : `<span class="st taken">1h candle closes ${fNYt(x.alt.closeAt)}</span>`) + '</div>';
+    let body;
+    if (x.closed) body = oddsBar(x.st) + `<div class="note" style="margin-top:6px">${verdict(x.st, x)} <span class="faint">n=${x.st.n}${x.st.local ? `, ${SESS[x.sess]} only` : ', all sessions'}</span></div>`;
+    else body = `<div class="note" style="margin-top:6px">If the 1h candle closes back ${up ? 'below' : 'above'} ${money(l.p)} (sweep):</div>${oddsBar(x.alt.swept)}<div class="note" style="margin-top:8px">If it closes ${up ? 'above' : 'below'} (break):</div>${oddsBar(x.alt.broke)}<div class="faint" style="font-size:11.5px;margin-top:4px">n=${x.alt.swept.n} / ${x.alt.broke.n}</div>`;
+    const now = x.done ? `<b>${x.done === 'rev' ? 'Already reversed 1 ATR' : 'Already continued 1 ATR'}</b> since the take.` : `Now ${Math.abs(x.back).toFixed(2)} ATR ${x.back > 0 ? 'back inside' : 'beyond'} the level. Reversal mark ${money(x.revTarget)} · continuation mark ${money(x.contTarget)}.`;
+    return `<div style="padding:10px 0;border-bottom:1px solid var(--line2)">${head}${body}<div class="note" style="margin-top:6px">${now}</div></div>`;
+  }).join('') + `<div style="margin-top:8px">${intro}</div>`;
+}
+P.sweeps = {
+  mount(m) {
+    m.innerHTML = ptitle('After the sweep', 'What gold did next every time a liquidity level was taken over the past year: did it reverse or keep going? Measured on 1h candles of the XAU/USD spot index.') +
+      '<div class="card"><div class="hd"><h3>Live: levels taken in the last 4 hours</h3></div><div class="bd" id="swl"></div></div>' +
+      '<div class="legend" style="border:0;padding:0 0 12px"><span><span class="sw" style="background:var(--f-structure)"></span>Rev = reversal (1 ATR back the other side first)</span><span><span class="sw" style="background:var(--f-positioning)"></span>Cont = continuation (1 ATR beyond first)</span><span><span class="sw" style="background:var(--line)"></span>Neither in 4 hours</span></div><div class="card"><div class="hd"><h3>By level type</h3><span class="sub" id="sws"></span></div><div class="bd flush" id="swt"></div></div>' +
+      '<div class="card"><div class="hd"><h3>By session</h3></div><div class="bd flush" id="sws2"></div></div>' +
+      '<div class="card"><div class="hd"><h3>How it is measured</h3></div><div class="bd note">A take is the first 1h candle that trades through the level. <b>Swept</b> means that candle closed back inside the level (a stop run); <b>Broke</b> means it closed beyond. From that close, the next 4 hours are checked: <b>Reversal</b> if price reached 1 ATR (the 1h ATR at the time) on the other side of the level first, <b>Continuation</b> if it reached 1 ATR beyond the level first, <b>Neither</b> if it did neither in 4 hours. "Typical move" is the median furthest move in that direction within the 4 hours, in ATR. Levels: previous day and week highs/lows, the Asian range (8 PM to midnight New York) and 1h swing highs/lows (first take within 5 days). These are past frequencies, not a promise; small samples (n under about 50) are noisy.</div></div>';
+  },
+  update() {
+    const S = LQ.sweeps(); if (!S) return; $('swl').innerHTML = sweepCardHTML(LQ.sweepsNow(R));
+    $('sws').textContent = `${S.n.toLocaleString('en-US')} takes since ${new Date(S.from).toISOString().slice(0, 10)}`;
+    const row = (name, c, cls) => `<tr><td>${name}</td><td class="r num">${c.n}</td><td style="width:34%">${c.n ? oddsBar(c).replace('margin-top:6px', 'margin:0') : '—'}</td><td class="r num">${pc(c.rev)}</td><td class="r num">${pc(c.cont)}</td><td class="r num">${pc(c.none)}</td><td class="r num">${isFinite(c.mRev) ? c.mRev.toFixed(2) : '—'} / ${isFinite(c.mCont) ? c.mCont.toFixed(2) : '—'}</td></tr>`;
+    const th = '<thead><tr><th>Level</th><th class="r">Takes</th><th>Outcome</th><th class="r">Reversal</th><th class="r">Continuation</th><th class="r">Neither</th><th class="r">Typical move back / beyond (ATR)</th></tr></thead>';
+    $('swt').innerHTML = `<table class="t">${th}<tbody>${LQ.SWG.flatMap((g, i) => [row(`${esc(g)} · <b>swept</b>`, S.cell(e => e.g === i && e.swept)), row(`${esc(g)} · <b>broke</b>`, S.cell(e => e.g === i && !e.swept))]).join('')}${row('<b>All swept</b>', S.cell(e => e.swept))}${row('<b>All broke</b>', S.cell(e => !e.swept))}</tbody></table>`;
+    $('sws2').innerHTML = `<table class="t">${th.replace('Level', 'Session')}<tbody>${SESS.flatMap((s, i) => [row(`${s} · <b>swept</b>`, S.cell(e => e.sess === i && e.swept)), row(`${s} · <b>broke</b>`, S.cell(e => e.sess === i && !e.swept))]).join('')}</tbody></table>`;
+  },
 };
 
 /* ---------- routing and loop ---------- */

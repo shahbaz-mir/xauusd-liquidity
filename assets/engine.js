@@ -102,7 +102,7 @@ async function boot(progress) {
   const [h1, m15, m5, m1] = await Promise.all([hist('1h', 9, tick), one('15m'), one('5m'), getK('1m', 1000).catch(() => [])]);
   raw.h1 = h1; raw.m15 = m15; raw.m5 = m5; raw.m1 = m1;
   await Promise.all([spot(), loadFlows()]);
-  rebuild(); stats();
+  rebuild(); stats(); try { sweepStats(); } catch (err) { console.error(err); }
 }
 async function refresh() {
   const [h1, m15, m5, m1] = await Promise.all([getK('1h', 3), getK('15m', 3), getK('5m', 3), getK('1m', 3)]);
@@ -329,6 +329,62 @@ function liqMap(F, from, c, a) {
   return { rows, peaks, step, max: mx };
 }
 
+/* ---------- after the sweep: what price did next, every time a liquidity level was taken in the past year ---------- */
+// Event: the first 1h candle that trades through a level. "Swept" = that candle closed back inside the level,
+// "Broke" = it closed beyond. Outcome over the next 4 hours, measured from the level in 1h ATR at the time:
+// reversal = price got 1 ATR back on the other side of the level first; continuation = price got 1 ATR beyond it first;
+// neither = no 1 ATR move either way within 4 hours.
+const SWG = ['Previous day high/low', 'Previous week high/low', 'Asian high/low', '1h swing high/low'];
+let SW = null;
+function sweepGroup(l) { const k = l.kind || ''; return /^Previous day/.test(k) ? 0 : /^Previous week/.test(k) ? 1 : /^Asian/.test(k) ? 2 : l.map === 'swings' && l.tf === '1h' ? 3 : -1; }
+function sweepOutcome(G, p, side, j, a, hz = 4) {
+  const B = G.bars; let mfeRev = 0, mfeCont = 0;
+  for (let q = j + 1; q <= j + hz && q < B.length - 1; q++) {
+    const b = B[q], cont = side > 0 ? b.h >= p + a : b.l <= p - a, rev = side > 0 ? b.l <= p - a : b.h >= p + a;
+    mfeRev = Math.max(mfeRev, (side > 0 ? p - b.l : b.h - p) / a); mfeCont = Math.max(mfeCont, (side > 0 ? b.h - p : p - b.l) / a);
+    if (cont && rev) return { o: (side > 0 ? b.c < p : b.c > p) ? 'rev' : 'cont', mfeRev, mfeCont };
+    if (rev) return { o: 'rev', mfeRev, mfeCont }; if (cont) return { o: 'cont', mfeRev, mfeCont };
+  }
+  return j + hz < B.length - 1 ? { o: 'none', mfeRev, mfeCont } : null; // null = still running
+}
+function sweepStats() {
+  const G = S.h1, B = G.bars, ev = [];
+  const firstTake = (p, side, t0, t1) => { const B = G.bars; for (let i = Math.max(0, firstAt(G, t0)); i >= 0 && i < B.length - 1 && B[i].t < t1; i++) if (side > 0 ? B[i].h > p : B[i].l < p) return i; return -1; };
+  const push = (g, p, side, j) => { if (j < 20) return; const a = G.atr[j - 1]; if (!(a > 0)) return; const r = sweepOutcome(G, p, side, j, a); if (!r) return; ev.push({ g, side, swept: side > 0 ? B[j].c < p : B[j].c > p, sess: sessOf(B[j].t), t: B[j].t, ...r }); };
+  const k0 = tradeDay(B[30 * 24].t), k1 = tradeDay(Date.now());
+  for (let k = k0; k <= k1; k = addD(k, 1)) {
+    if (wd(k) === 0 || wd(k) === 6) continue; const pk = prevTD(k), so = at(addD(k, -1), 18), eod = at(k, 17);
+    const pd = agg(G, at(addD(pk, -1), 18), at(pk, 17)); if (pd) { push(0, pd.h, 1, firstTake(pd.h, 1, so, eod)); push(0, pd.l, -1, firstTake(pd.l, -1, so, eod)); }
+    const as = agg(G, at(addD(k, -1), 20), at(k, 0)); if (as) { push(2, as.h, 1, firstTake(as.h, 1, at(k, 0), eod)); push(2, as.l, -1, firstTake(as.l, -1, at(k, 0), eod)); }
+    if (wd(k) === 1) { const pw = agg(G, at(addD(k, -8), 18), at(addD(k, -3), 17)); if (pw) { const we = at(addD(k, 4), 17); push(1, pw.h, 1, firstTake(pw.h, 1, so, we)); push(1, pw.l, -1, firstTake(pw.l, -1, so, we)); } }
+  }
+  // 1h swings: the first take within 5 days of the swing
+  const L = 2; for (let j = L + 30 * 24; j < B.length - L - 1; j++) for (const side of [1, -1]) {
+    let ok = true; for (let q = 1; q <= L; q++) { if (side > 0 ? !(B[j].h > B[j - q].h && B[j].h >= B[j + q].h) : !(B[j].l < B[j - q].l && B[j].l <= B[j + q].l)) { ok = false; break; } }
+    if (!ok) continue; const p = side > 0 ? B[j].h : B[j].l, i = firstTake(p, side, B[j + L].t + H, B[j].t + 5 * D); if (i > 0) push(3, p, side, i);
+  }
+  const cell = f => { const x = ev.filter(f), n = x.length, c = o => x.filter(e => e.o === o).length; const md = a => { const s = a.slice().sort((p, q) => p - q); return s.length ? s[s.length >> 1] : NaN; };
+    return { n, rev: n ? c('rev') / n : NaN, cont: n ? c('cont') / n : NaN, none: n ? c('none') / n : NaN, mRev: md(x.map(e => e.mfeRev)), mCont: md(x.map(e => e.mfeCont)) }; };
+  SW = { n: ev.length, from: ev.length ? Math.min(...ev.map(e => e.t)) : null, cell, all: cell(() => true), ev };
+  return SW;
+}
+// the live read: levels taken in the last 4 hours and what the past says about them
+function sweepsNow(R) {
+  if (!SW) return []; const G = S.h1, now = R.T, out = [];
+  for (const l of R.levels) {
+    const g = sweepGroup(l); if (g < 0 || !l.tt || now - l.tt > 4 * H || l.status === 'live') continue;
+    const side = l.side, j0 = firstAt(G, Math.floor(l.tt / H) * H), j = j0 < 1 ? G.bars.length - 1 : j0, B = G.bars[j], closed = B.t + H <= now;
+    // like the backtest, sweep vs break is decided by the close of the 1h candle that took the level
+    const swept = closed ? (side > 0 ? B.c < l.p : B.c > l.p) : null, sess = sessOf(l.tt), a = G.atr[j - 1] || R.a;
+    const pick = sw => { const st = SW.cell(e => e.g === g && e.swept === sw && e.sess === sess); return st.n >= 25 ? { ...st, local: true } : { ...SW.cell(e => e.g === g && e.swept === sw), local: false }; };
+    const use = closed ? pick(swept) : null, alt = closed ? null : { swept: pick(true), broke: pick(false), closeAt: B.t + H };
+    const after = agg(S.m5, l.tt, Infinity), back = (side > 0 ? l.p - R.c : R.c - l.p) / a;
+    const done = after ? (side > 0 ? (after.l <= l.p - a ? 'rev' : after.h >= l.p + a ? 'cont' : null) : (after.h >= l.p + a ? 'rev' : after.l <= l.p - a ? 'cont' : null)) : null;
+    out.push({ l, g, side, swept, closed, sess, a, st: use, alt, back, done, revTarget: l.p - side * a, contTarget: l.p + side * a });
+  }
+  const seen = new Set(); return out.sort((x, y) => y.l.tt - x.l.tt).filter(x => { const k = x.g + ':' + x.l.p.toFixed(1); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 4);
+}
+
 /* ---------- confluence: levels several maps agree on ---------- */
 function confluence(R, band = .15) {
   const src = R.levels.filter(l => l.live && l.datr <= 3).sort((x, y) => x.p - y.p), zs = [];
@@ -343,5 +399,5 @@ function cot() {
   return R.map((r, i) => { const net = r.mmL - r.mmS, w = R.slice(Math.max(0, i - 155), i + 1).map(x => x.mmL - x.mmS); return { ...r, net, ch: i ? net - (R[i - 1].mmL - R[i - 1].mmS) : null, pct: w.filter(x => x <= net).length / w.length }; });
 }
 
-window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, offVer: () => offVer, src: () => SRC, setUserOff, userOff: () => SRC === 'xau' ? spotOff : 0, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
+window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, offVer: () => offVer, sweepStats, sweeps: () => SW, sweepsNow, SWG, src: () => SRC, setUserOff, userOff: () => SRC === 'xau' ? spotOff : 0, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
 })();
