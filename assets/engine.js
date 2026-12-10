@@ -612,6 +612,15 @@ function verdictStats() {
   VD = { n: ev.length, from: ev.length ? Math.min(...ev.map(e => e.t)) : null, cell, fair, lab: labSum, ev, all: cell(() => true), byScore, bySig, score };
   return VD;
 }
+// what happened after a take, in time order on 1m candles: which of "1 ATR back the other side" (rev) or "1 ATR beyond" (cont)
+// came first, counted from the minute after the 1m candle that took the level (5m candles if 1m does not reach back that far)
+function callResult(l, side, a) {
+  const M = S.m1 && S.m1.bars.length && S.m1.bars[0].t <= l.tt ? S.m1 : S.m5, B = M.bars; let j = Math.max(0, firstAt(M, Math.floor(l.tt / M.tf) * M.tf)); if (j < 0) return null;
+  while (j < B.length && !(side > 0 ? B[j].h > l.p : B[j].l < l.p)) j++;
+  for (let q = j + 1; q < B.length; q++) { const b = B[q], rev = side > 0 ? b.l <= l.p - a : b.h >= l.p + a, cont = side > 0 ? b.h >= l.p + a : b.l <= l.p - a;
+    if (rev && cont) return (side > 0 ? b.c < l.p : b.c > l.p) ? 'rev' : 'cont'; if (rev) return 'rev'; if (cont) return 'cont'; }
+  return null;
+}
 function verdictsNow(R) {
   const G = S.h1, F = S.m15, now = R.T, out = []; let Fi = null;
   for (const l of R.levels) {
@@ -620,7 +629,7 @@ function verdictsNow(R) {
     const inside = closed ? (side > 0 ? b.c < l.p : b.c > l.p) : (side > 0 ? R.c < l.p : R.c > l.p), call = inside ? 'rev' : 'cont';
     const sess = sessOf(l.tt), a = G.atr[lastClosed(G, l.tt)] || R.a;
     let st = null; if (VD) { const c = VD.cell(e => e.g === g && e.call === call && e.sess === sess); st = c.n >= 30 ? { ...c, local: true } : { ...VD.cell(e => e.g === g && e.call === call), local: false }; } const fr = VD ? VD.fair(e => e.g === g && e.call === call) : null;
-    const after = agg(S.m5, l.tt, Infinity), res = after ? (side > 0 ? (after.l <= l.p - a ? 'rev' : after.h >= l.p + a ? 'cont' : null) : (after.h >= l.p + a ? 'rev' : after.l <= l.p - a ? 'cont' : null)) : null;
+    const res = callResult(l, side, a);
     Fi = Fi || indOf(F.bars); const si = closed ? i : Math.max(0, lastClosed(F, now)), sg = signalsAt(F, Fi, si, closed ? b.t + M15 : now), dir = call === 'rev' ? -side : side;
     const ag = sg ? sg.map(s => s * dir) : null, sc = ag ? ag.reduce((t, x) => t + x, 0) : null, bk = VD && sc != null ? VD.byScore.find(x => x.f(sc)) : null;
     out.push({ l, g, side, call, fr, closed, closeAt: b.t + M15, sess, a, st, res, ag, sc, bk, target: call === 'rev' ? l.p - side * a : l.p + side * a, inval: call === 'rev' ? l.p + side * a : l.p - side * a });
