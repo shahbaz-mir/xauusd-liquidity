@@ -39,7 +39,7 @@ class LChart {
   live() { // move the forming candle; redraw history if the spot calibration changed
     if (this.ver !== LQ.offVer()) return this.setTf(this.opt.tf);
     const S = LQ.S[{ '5m': 'm5', '15m': 'm15', '1h': 'h1' }[this.opt.tf]], B = S.bars;
-    for (const b of B.slice(-2)) { if (b.t < this.lastT - S.tf) continue; this.cs.update({ time: nyTime(b.t), open: b.o, high: b.h, low: b.l, close: b.c }); this.lastT = Math.max(this.lastT, b.t); }
+    for (const b of B.slice(-2)) { if (b.t < this.lastT) continue; try { this.cs.update({ time: nyTime(b.t), open: b.o, high: b.h, low: b.l, close: b.c }); this.lastT = b.t; } catch (e) { return this.setTf(this.opt.tf); } }
   }
   destroy() { try { this.chart.remove(); } catch (e) { } }
   levels(R) {
