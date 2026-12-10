@@ -437,6 +437,78 @@ function entryOutcome(Fs, i, dir, a, x, hz = 16) {
   for (let q = i + 1; q <= i + hz && q < B.length - 1; q++) { const b = B[q], hitS = dir > 0 ? b.l <= sl : b.h >= sl, hitT = dir > 0 ? b.h >= tp : b.l <= tp; if (hitS) return 'loss'; if (hitT) return 'win'; }
   return i + hz < B.length - 1 ? 'none' : null;
 }
+/* ---------- confluence zone breaks: what price did after a zone where several maps agree was traded through ---------- */
+// Backtest zones are rebuilt for every past day from the maps that can be known at the 6 PM open (day and week pools,
+// opens, 1h swings, yesterday's volume profile, weekly and monthly VWAP, pivots, ADR bounds, round numbers).
+const ZFAM = ['Session pools', 'Swings', 'Volume profile', 'VWAP', 'Pivots', 'ADR range', 'Round numbers'];
+function histZones(k) {
+  const G = S.h1, pk = prevTD(k), so = at(addD(k, -1), 18), L = [], add = (f, p) => { if (isFinite(p)) L.push({ f, p }); };
+  const pd = agg(G, at(addD(pk, -1), 18), at(pk, 17)); if (!pd) return null;
+  const dw = wd(k), wk0 = addD(k, -((dw + 6) % 7)), pwk = addD(wk0, -7), pw = agg(G, at(addD(pwk, -1), 18), at(addD(pwk, 4), 17));
+  add(0, pd.h); add(0, pd.l); if (pw) { add(0, pw.h); add(0, pw.l); }
+  const dop = G.bars[firstAt(G, so)], wop = G.bars[firstAt(G, at(addD(wk0, -1), 18))]; if (!dop) return null; add(0, dop.o); if (wop && wop.t <= so) add(0, wop.o);
+  for (const s of swingsOf(G, so - 5 * D)) if (s.t + 3 * H <= so && !(s.taken && s.taken < so)) add(1, s.p);
+  const vp = vprof(G, at(addD(pk, -1), 18), at(pk, 17)); if (vp) { add(2, vp.poc); add(2, vp.vah); add(2, vp.val); }
+  const vw = a0 => { const x = agg(G, a0, so); return x && x.v > 0 ? x.pv / x.v : NaN; }, pn = ny(so + H);
+  if (so > at(addD(wk0, -1), 18) + 6 * H) add(3, vw(at(addD(wk0, -1), 18))); add(3, vw(at(Date.UTC(pn.y, pn.m - 1, 1), 0)));
+  const P = (pd.h + pd.l + pd.c) / 3, R = pd.h - pd.l; [P, 2 * P - pd.l, 2 * P - pd.h, P + R, P - R].forEach(p => add(4, p));
+  if (pw) { const Q = (pw.h + pw.l + pw.c) / 3; [Q, 2 * Q - pw.l, 2 * Q - pw.h].forEach(p => add(4, p)); }
+  let ar = 0, an = 0, d2 = pk; for (let j = 0; j < 14; j++) { const x = agg(G, at(addD(d2, -1), 18), at(d2, 17)); if (x) { ar += x.h - x.l; an++; } d2 = prevTD(d2); }
+  if (an) { add(5, dop.o + ar / an); add(5, dop.o - ar / an); }
+  const gj = lastClosed(G, so), a = G.atr[gj]; if (!(a > 0)) return null;
+  for (let x = Math.floor((dop.o - 3 * a) / 50) * 50; x <= dop.o + 3 * a; x += 50) add(6, x);
+  return { so, open: dop.o, a, zones: clusterZ(L.filter(l => Math.abs(l.p - dop.o) <= 3 * a), .15 * a) };
+}
+function clusterZ(L, band) {
+  const s = L.slice().sort((x, y) => x.p - y.p), zs = [];
+  for (const l of s) { const z = zs.at(-1); if (z && l.p - z.lo <= band) { z.items.push(l); z.hi = l.p; } else zs.push({ lo: l.p, hi: l.p, items: [l] }); }
+  zs.forEach(z => { z.p = z.items.reduce((t, x) => t + x.p, 0) / z.items.length; z.fams = [...new Set(z.items.map(x => x.f))]; z.score = z.fams.length; });
+  return zs.filter(z => z.score >= 2);
+}
+const zBucket = s => s >= 4 ? 2 : s === 3 ? 1 : 0, ZB = ['2 maps agree', '3 maps agree', '4 or more maps agree'];
+let ZS = null;
+function zoneStats() {
+  if (!F15) return null; const G = S.h1, B = F15.bars, ev = [];
+  const k0 = tradeDay(Math.max(B[0].t + 8 * D, G.bars[30 * 24].t)), k1 = tradeDay(Date.now());
+  for (let k = k0; k <= k1; k = addD(k, 1)) {
+    if (wd(k) === 0 || wd(k) === 6) continue; const Z = histZones(k); if (!Z) continue; const eod = at(k, 17), i0 = firstAt(F15, Z.so); if (i0 < 0) continue;
+    for (const z of Z.zones) {
+      if (Math.abs(z.p - Z.open) < .2 * Z.a) continue; const side = z.p > Z.open ? 1 : -1; let i = -1;
+      for (let q = i0; q < B.length - 1 && B[q].t < eod; q++) if (side > 0 ? B[q].h > z.p : B[q].l < z.p) { i = q; break; }
+      if (i < 17) continue; const a = G.atr[lastClosed(G, B[i].t)]; if (!(a > 0)) continue;
+      const swept = side > 0 ? B[i].c < z.p : B[i].c > z.p, dir = swept ? -side : side, w = entryOutcome(F15, i, dir, a, 1), x = entryOutcome(F15, i, -dir, a, 1);
+      const w5 = entryOutcome(F15, i, dir, a, .5), x5 = entryOutcome(F15, i, -dir, a, .5); if (w == null || x == null) continue;
+      ev.push({ t: B[i].t, side, score: z.score, b: zBucket(z.score), call: swept ? 'rev' : 'cont', dir, w, x, w5, x5, fams: z.fams });
+    }
+  }
+  ev.sort((a, b) => a.t - b.t); const cutT = ev.length ? ev[Math.floor(ev.length * .6)].t : 0;
+  const fair = (f, k = '') => { const y = ev.filter(f), W = y.filter(e => e['w' + k] === 'win').length, L = y.filter(e => e['x' + k] === 'win').length; return { n: y.length, w: W, l: L, p: W + L ? W / (W + L) : NaN }; };
+  const both = f => ({ all: fair(f), tr: fair(e => e.t < cutT && f(e)), te: fair(e => e.t >= cutT && f(e)), h: fair(f, '5') });
+  const rows = []; for (const c of ['rev', 'cont']) for (let b = 0; b < 3; b++) rows.push({ c, b, ...both(e => e.call === c && e.b === b) });
+  // following the opposite of the call (fading it) is the mirror: its win share is 1 - p
+  ZS = { n: ev.length, from: ev.length ? ev[0].t : null, cutT, ev, fair, rows, all: both(() => true), rev: both(e => e.call === 'rev'), cont: both(e => e.call === 'cont') };
+  return ZS;
+}
+// live: zones from every map on the site (any status) except the ones that drift with price during the day
+const DRIFT = /^(Today |Session VWAP|VWAP [+−-])/;
+function zonesNow(R) {
+  const F = S.m15, G = S.h1, now = R.T, a = R.a; if (!F || !F.bars.length) return [];
+  const L = R.levels.filter(l => !DRIFT.test(l.kind) && Math.abs(l.p - R.c) <= 3 * a && !(l.map === 'swings' && l.tf !== '1h') && !(l.t > now - 4 * H)).map(l => ({ f: l.map, p: l.p, l }));
+  const zs = clusterZ(L, .15 * a), i0 = firstAt(F, now - 4 * H); if (i0 < 0) return []; const o = F.bars[i0].o, out = [];
+  for (const z of zs) {
+    if (Math.abs(z.p - o) < .2 * a) continue; const side = z.p > o ? 1 : -1; let i = -1;
+    for (let q = i0; q < F.bars.length; q++) if (side > 0 ? F.bars[q].h > z.p : F.bars[q].l < z.p) { i = q; break; }
+    if (i < 0) continue; const b = F.bars[i], closed = b.t + M15 <= now;
+    const inside = closed ? (side > 0 ? b.c < z.p : b.c > z.p) : (side > 0 ? R.c < z.p : R.c > z.p), call = inside ? 'rev' : 'cont', dir = call === 'rev' ? -side : side;
+    const aa = G.atr[lastClosed(G, b.t)] || a, entry = closed ? b.c : R.c, bk = zBucket(z.score);
+    const st = ZS ? ZS.rows.find(r => r.c === call && r.b === bk) : null;
+    const after = closed ? agg(F, b.t + M15, Infinity) : null, tp = entry + dir * aa, sl = entry - dir * aa;
+    let res = null; if (after) { const hitT = dir > 0 ? after.h >= tp : after.l <= tp, hitS = dir > 0 ? after.l <= sl : after.h >= sl; res = hitS && hitT ? 'done' : hitT ? 'win' : hitS ? 'loss' : null; }
+    out.push({ z, side, call, dir, signal: dir > 0 ? 'BUY' : 'SELL', closed, closeAt: b.t + M15, tt: b.t, entry, target: tp, stop: sl, a: aa, st, res, names: [...new Set(z.items.map(x => x.l.short || x.l.kind))] });
+  }
+  return out.sort((x, y) => y.tt - x.tt).slice(0, 3);
+}
+
 /* ---------- live verdict: reversal or continuation, decided at the close of the 15m candle that took the level ---------- */
 // Fixed rule, no fitting: 15m candle closed back inside the level -> REVERSAL, closed beyond -> CONTINUATION.
 // Its probability and accuracy come from every take of the past year, judged on 15m candles over the next 4 hours
@@ -448,7 +520,7 @@ async function loadF15(onDone) {
     const ixk = async end => SRC === 'xau' ? (await fj(`indexPriceKlines?pair=XAUUSDT&interval=15m&limit=1000` + (end ? `&endTime=${end}` : ''))).map(a => ({ t: +a[0], o: +a[1], h: +a[2], l: +a[3], c: +a[4], v: 0, tb: 0 })) : kl('PAXGUSDT', '15m', 1000, end);
     let out = [], end; const from = Date.now() - 366 * D;
     for (let i = 0; i < 40; i++) { const b = await ixk(end); if (!b.length) break; out = b.concat(out.filter(x => x.t > b.at(-1).t)); end = b[0].t - 1; if (b[0].t < from || b.length < 1000) break; }
-    raw.f15 = out; F15 = series(shift(out), M15); verdictStats(); onDone && onDone();
+    raw.f15 = out; F15 = series(shift(out), M15); verdictStats(); try { zoneStats(); } catch (e) { console.error('zone stats', e); } onDone && onDone();
   } catch (e) { console.error('15m history', e); } finally { f15Loading = false; }
 }
 function verdictStats() {
@@ -523,5 +595,5 @@ function cot() {
   return R.map((r, i) => { const net = r.mmL - r.mmS, w = R.slice(Math.max(0, i - 155), i + 1).map(x => x.mmL - x.mmS); return { ...r, net, ch: i ? net - (R[i - 1].mmL - R[i - 1].mmS) : null, pct: w.filter(x => x <= net).length / w.length }; });
 }
 
-window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, offVer: () => offVer, FEAT, SIGN, loadF15, verdicts: () => VD, verdictsNow, sweepStats, sweeps: () => SW, sweepsNow, SWG, src: () => SRC, setUserOff, userOff: () => SRC === 'xau' ? spotOff : 0, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
+window.LQ = { H, M15, M5, D, S, MAPS, MAP, SESS, boot, refresh, tick, spot, loadFlows, compute, confluence, chance, cot, ny, sessOf, stats: () => ST, flows: () => flows, flowsSrc: () => flowsSrc, spotOk: () => spotOk, offVer: () => offVer, FEAT, SIGN, loadF15, verdicts: () => VD, verdictsNow, zones: () => ZS, zonesNow, ZB, ZFAM, sweepStats, sweeps: () => SW, sweepsNow, SWG, src: () => SRC, setUserOff, userOff: () => SRC === 'xau' ? spotOff : 0, deltaOf: (a, b) => { const x = agg(S.m5, a, b); return x && x.v > 0 ? { d: 2 * x.tb - x.v, v: x.v, buy: x.tb / x.v } : null; } };
 })();
