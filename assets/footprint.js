@@ -55,14 +55,14 @@ async function fill() { // fetch everything after lastId, then replay what the s
   try { for (let i = 0; i < 20; i++) { const a = await get('&fromId=' + (FP.lastId + 1)); for (const t of a) if (+t.a > FP.lastId) add(t); if (a.length < 1000) break; await sleep(200); } } catch (e) { }
   const q = FP.buf.sort((a, b) => a.a - b.a); FP.buf = []; FP.filling = false; for (const t of q) if (+t.a > FP.lastId) add(t);
 }
-async function older(hours, maxPages) { // page backwards from the oldest trade kept
+async function older(hours, maxPages, pace = 250) { // page backwards from the oldest trade kept
   if (FP.loadingMore || !FP.firstId) return; FP.loadingMore = true; const stop = (FP.tr.length ? FP.tr[0].t : Date.now()) - hours * 3600e3; let got = [], pages = 0;
   try {
     while (pages < maxPages && FP.firstId > 1) {
       const from = Math.max(1, FP.firstId - 1000), a = await get('&fromId=' + from), xs = a.map(conv).filter(x => x.id < FP.firstId && x.p > 0 && x.q > 0);
       if (!xs.length) break; got = xs.concat(got); FP.firstId = xs[0].id; pages++;
-      if (pages % 5 === 0 || xs[0].t <= stop) { FP.tr = got.concat(FP.tr); got = []; rebuild(); }
-      if (xs[0].t <= stop) break; await sleep(250);
+      if (pages % (pace > 250 ? 20 : 5) === 0 || xs[0].t <= stop) { FP.tr = got.concat(FP.tr); got = []; rebuild(); }
+      if (xs[0].t <= stop) break; await sleep(pace);
     }
   } catch (e) { }
   if (got.length) { FP.tr = got.concat(FP.tr); rebuild(); }
@@ -91,7 +91,7 @@ FP.start = async () => {
   FP.tr = []; FP.firstId = 0; for (const t of a) add(t); FP.filling = false; FP.state = 'live';
   const q = FP.buf.sort((x, y) => x.a - y.a); FP.buf = []; if (q.length && +q[0].a > FP.lastId + 1) { FP.buf = q; fill(); } else for (const t of q) if (+t.a > FP.lastId) add(t);
   autoThr(); setInterval(poll, 1500); setInterval(trim, 600e3); setInterval(autoThr, 30e3);
-  older(4, 60);
+  await older(4, 60); await older(20, 300, 900); // then back to 24 hours, slowly, so the order-flow reads have history (Binance allows about 120 of these calls a minute)
 };
 
 /* ---------- per-candle rows at the chosen row size, with imbalances and the point of control ---------- */
@@ -186,9 +186,10 @@ P.footprint = {
       `<div class="card"><div class="hd"><h3>XAU/USD footprint</h3><span class="sub" id="fps"></span><span class="right">${seg('fptf', [['1', '1m'], ['5', '5m'], ['15', '15m'], ['30', '30m']], st.tf)}${seg('fpst', [['auto', 'Auto rows'], ['0.5', '$0.5'], ['1', '$1'], ['2', '$2'], ['5', '$5']], st.step)}<div class="seg"><button id="fpbig" class="${st.big ? 'on' : ''}">Big orders</button><button id="fpzn" class="${st.zones ? 'on' : ''}">Zones</button><button id="fplast">Latest</button></div></span></div>
         <div class="bd flush" style="position:relative"><canvas id="fpc" style="display:block;width:100%;height:620px;cursor:grab;touch-action:pan-y"></canvas><div id="fptip" class="tip"></div></div>
         <div class="legend" style="padding:10px 16px;border-top:1px solid var(--line2)"><span>Each cell: <b>sold × bought</b> (oz)</span><span><span class="sw" style="background:#2ee59d"></span>More buying</span><span><span class="sw" style="background:#ff5f6d"></span>More selling</span><span><span class="sw" style="background:transparent;border:1.5px solid #ffd23f"></span>Point of control (most volume)</span><span><b style="color:#0fbf7a">Bold green</b> / <b style="color:#e04a58">bold red</b> = 3:1 imbalance</span><span>○ big order</span><span>Shaded band = untested stacked imbalance</span><span class="faint">Drag or scroll to see older candles</span></div></div>` +
+      (window.FPR ? window.FPR.html() : '') +
       `<div class="grid2"><div class="card"><div class="hd"><h3>Big orders</h3><span class="sub" id="fpbs"></span><span class="right">${seg('fpthr', [['auto', 'Auto'], ['5', '5 oz'], ['10', '10 oz'], ['25', '25 oz'], ['50', '50 oz']], FP.thrAuto ? 'auto' : String(FP.thr))}</span></div><div class="bd flush" id="fpbig2"></div></div>
         <div class="card"><div class="hd"><h3>Stacked imbalance zones</h3><span class="sub">3+ imbalanced rows in a row</span></div><div class="bd flush" id="fpz"></div></div></div>` +
-      `<div class="card"><div class="hd"><h3>How to read it</h3></div><div class="bd note"><p><b>Delta</b> under each candle is bought minus sold. A candle that closes up with negative delta means sellers kept hitting the bid but price still rose: passive buyers absorbed them. <b>Imbalance</b>: buying at one price at least 3 times the selling one row lower (or the other way round); bold numbers mark them. <b>Stacked imbalance</b>: three or more of those on top of each other, where aggressive buyers or sellers pushed through. Untested zones are shaded until price trades back into them; they often act as support or resistance on the retest. <b>Point of control</b> (yellow box) is the price with the most volume in that candle. <b>Big orders</b> are single market orders far larger than usual.</p><p>Use it with the liquidity maps: a stacked imbalance or a big order right at a swept session high or an equal-lows pool tells you who stepped in there. History starts about 4 hours back when you open the page and keeps up to 24 hours in this tab.</p></div></div>`;
+      `<div class="card"><div class="hd"><h3>How to read it</h3></div><div class="bd note"><p><b>Delta</b> under each candle is bought minus sold. A candle that closes up with negative delta means sellers kept hitting the bid but price still rose: passive buyers absorbed them. <b>Imbalance</b>: buying at one price at least 3 times the selling one row lower (or the other way round); bold numbers mark them. <b>Stacked imbalance</b>: three or more of those on top of each other, where aggressive buyers or sellers pushed through. Untested zones are shaded until price trades back into them; they often act as support or resistance on the retest. <b>Point of control</b> (yellow box) is the price with the most volume in that candle. <b>Big orders</b> are single market orders far larger than usual.</p><p>Use it with the liquidity maps: a stacked imbalance or a big order right at a swept session high or an equal-lows pool tells you who stepped in there. History starts about 4 hours back when you open the page, fills in to 24 hours over the next few minutes and keeps 24 hours in this tab.</p></div></div>`;
     onSeg('fptf', v => { st.tf = v; FP.tf = TF[v]; st.pan = 0; rebuild(); });
     onSeg('fpst', v => { st.step = v; });
     onSeg('fpthr', v => { if (v === 'auto') { FP.thrAuto = true; autoThr(); } else { FP.thrAuto = false; FP.thr = +v; } P.footprint.panel(); });
@@ -225,6 +226,7 @@ P.footprint = {
     const age = FP.lastEv ? (Date.now() - FP.lastEv) / 1000 : Infinity;
     $('fps').textContent = FP.state === 'loading' ? 'loading trades…' : FP.state === 'blocked' ? 'not reachable' : `${FP.tr.length.toLocaleString('en-US')} orders since ${FP.tr.length ? fLocT(FP.tr[0].t) : '—'}${FP.loadingMore ? ' (loading older…)' : ''} · ${age < 8 ? 'live' : 'quiet ' + Math.round(age) + 's'}${FP.src === 'REST' ? ' (stream not reaching this browser, refreshed every 1.5 s)' : ` · ${FP.rate || 0} trades/s · redrawn on every trade`}${FP.src !== 'REST' && FP.lag != null && FP.lag >= 0 && FP.lag < 5000 ? ` · ${FP.lag} ms behind Binance` : ''} · rows $${FP.S}`;
     FP.rate = FP.cnt || 0; FP.cnt = 0;
+    if (window.FPR) try { window.FPR.panel(); } catch (e) { console.error(e); }
     // big orders, newest first
     const thr = FP.thr, big = []; if (isFinite(thr)) for (let i = FP.tr.length - 1; i >= 0 && big.length < 14; i--) if (FP.tr[i].q >= thr) big.push(FP.tr[i]);
     $('fpbs').textContent = isFinite(thr) ? `single orders of ${thr.toFixed(thr < 10 ? 1 : 0)} oz or more` : '';

@@ -192,3 +192,4 @@ svg text{fill:var(--ink2);font-size:11px}
 .card:fullscreen #fpc,.card.fs #fpc{height:calc(100vh - 110px)!important}
 .card:fullscreen [id^="xc-"],.card.fs [id^="xc-"]{height:calc(100vh - 60px)!important}
 .ov .lab.obp{border-color:var(--f-structure);box-shadow:0 0 0 1px var(--f-structure) inset;font-weight:700}
+@media (max-width:820px){#fprnow{grid-template-columns:1fr!important}}
