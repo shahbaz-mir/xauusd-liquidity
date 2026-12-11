@@ -93,7 +93,8 @@ function dxyView(X, Dx) {
 }
 
 /* ---------- page ---------- */
-const fT = t => { const d = new Date(t), today = Date.now() - t < 12 * H && d.getDate() === new Date().getDate(); return (today ? '' : d.toLocaleDateString([], { weekday: 'short' }) + ' ') + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
+const fNYd = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', year: 'numeric', month: 'numeric', day: 'numeric' }), fNYt = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const fT = t => { const day = x => fNYd.format(x), today = day(t) === day(Date.now()); return (today ? '' : fNYd.formatToParts(t).find(p => p.type === 'weekday').value + ' ') + fNYt.format(t) + ' NY'; }; // always New York time
 const fmt = (p, x) => x == null || !isFinite(x) ? '—' : x.toLocaleString('en-US', { minimumFractionDigits: p.dp, maximumFractionDigits: p.dp });
 P.crosses = {
   mount(m) {
