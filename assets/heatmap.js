@@ -28,17 +28,22 @@ function onTrade(t) { // aggTrade: m = buyer is maker -> a sell hit the bid
   const id = +t.a; if (id && id <= (HM.lastA || 0)) return; if (id) HM.lastA = id; HM.lastTr = Date.now();
   const p = +t.p, q = +t.q, s = t.m ? -1 : 1; HM.trades.push({ t: +t.T || Date.now(), p, q, s }); const k = bk(p); HM.tq.set(k, (HM.tq.get(k) || 0) + q);
 }
-// raw single streams (some browsers and networks get nothing from the combined /stream endpoint), each with a REST fallback
-function sock(name, url, onMsg) {
-  const old = HM['ws_' + name]; try { old && (old.onclose = null, old.close()); } catch (e) { }
-  const ws = HM['ws_' + name] = new WebSocket(url); let tries = HM['tr_' + name] || 0;
-  ws.onmessage = ev => { HM.lastEv = Date.now(); const m = JSON.parse(ev.data); onMsg(m.data || m); };
-  ws.onopen = () => { HM['tr_' + name] = 0; if (name === 'depth' && HM.mode !== 'top20') { HM.synced = false; HM.buf = []; setTimeout(snapshot, 600); } };
-  ws.onclose = () => { HM['tr_' + name] = ++tries; setTimeout(() => name === 'depth' ? openDepth() : openTrades(), Math.min(20e3, 2e3 * tries)); };
+// Binance moved futures streams in 2026: trades live on /market, the order book on /public; the old /ws address is the last resort.
+// Each name rotates through its addresses when a socket closes or stays silent without ever sending data. REST covers any gap.
+const FS = 'wss://fstream.binance.com';
+const urlsOf = name => { const s = name === 'depth' ? (HM.mode === 'top20' ? 'depth20@100ms' : 'depth@100ms') : 'aggTrade', r = name === 'depth' ? 'public' : 'market';
+  return [FS + '/' + r + '/ws/xauusdt@' + s, FS + '/' + r + '/stream?streams=xauusdt@' + s, FS + '/ws/xauusdt@' + s]; };
+function sock(name, onMsg) {
+  const old = HM['ws_' + name]; try { old && (old.onclose = null, old.close()); } catch (e) { } clearTimeout(HM['st_' + name]);
+  const L = urlsOf(name), wi = (HM['wi_' + name] || 0) % L.length, ws = HM['ws_' + name] = new WebSocket(L[wi]); let tries = HM['tr_' + name] || 0; ws._got = false; HM['url_' + name] = L[wi];
+  ws.onmessage = ev => { HM.lastEv = Date.now(); ws._got = true; const m = JSON.parse(ev.data); onMsg(m.data || m); };
+  ws.onopen = () => { HM['tr_' + name] = 0; if (name === 'depth' && HM.mode !== 'top20') { HM.synced = false; HM.buf = []; setTimeout(snapshot, 600); }
+    HM['st_' + name] = setTimeout(() => { if (!ws._got) try { ws.close(); } catch (e) { } }, name === 'depth' ? 8000 : 10000); }; // open but silent: try the next address
+  ws.onclose = () => { clearTimeout(HM['st_' + name]); if (!ws._got) HM['wi_' + name] = wi + 1; HM['tr_' + name] = ++tries; setTimeout(() => name === 'depth' ? openDepth() : openTrades(), Math.min(20e3, (ws._got ? 2e3 : 1e3) * tries)); };
   ws.onerror = () => { try { ws.close(); } catch (e) { } };
 }
-const openTrades = () => sock('trades', 'wss://fstream.binance.com/ws/xauusdt@aggTrade', j => { if (j.e === 'aggTrade') onTrade(j); });
-const openDepth = () => sock('depth', 'wss://fstream.binance.com/ws/xauusdt@' + (HM.mode === 'top20' ? 'depth20@100ms' : 'depth@100ms'), j => { if (j.e !== 'depthUpdate') return; HM.lastDp = Date.now();
+const openTrades = () => sock('trades', j => { if (j.e === 'aggTrade') onTrade(j); });
+const openDepth = () => sock('depth', j => { if (j.e !== 'depthUpdate') return; HM.lastDp = Date.now();
   if (HM.mode === 'top20') { HM.book.b.clear(); HM.book.a.clear(); applyLevels('b', j.b); applyLevels('a', j.a); } else diff(j); });
 function reopen(top20) { if (top20) HM.mode = 'top20'; openDepth(); if (!HM.ws_trades) openTrades(); }
 async function restPoll() {
