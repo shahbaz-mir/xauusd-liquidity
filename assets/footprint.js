@@ -8,7 +8,7 @@ const { P, seg, onSeg, ptitle, money, $ } = window.LQUI, ub = () => window.LQUI.
 const API = 'https://fapi.binance.com/fapi/v1/aggTrades?symbol=XAUUSDT&limit=1000', WS = 'wss://fstream.binance.com/ws/xauusdt@aggTrade';
 const TF = { '1': 60e3, '5': 300e3, '15': 900e3, '30': 1800e3 }, STEPS = [.1, .2, .5, 1, 2, 5, 10], KEEP = 24 * 3600e3;
 const FP = { tr: [], bars: new Map(), keys: [], tf: 300e3, off: 0, raw: false, lastId: 0, firstId: 0, filling: true, buf: [], state: 'idle', note: '',
-  started: false, lastEv: 0, lastTr: 0, src: '', backTo: 0, loadingMore: false, thr: 0, thrAuto: true, S: 1 };
+  started: false, lastEv: 0, lastTr: 0, src: '', backTo: 0, loadingMore: false, thr: Infinity, thrAuto: true, S: 1 };
 window.FP = FP;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const curOff = () => { const b = ub(); return LQ.src() === 'xau' && typeof b === 'number' && isFinite(b) ? -b + LQ.userOff() : 0; };
