@@ -14,7 +14,7 @@ window.FP = FP;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const curOff = () => { const b = ub(); return LQ.src() === 'xau' && typeof b === 'number' && isFinite(b) ? -b + LQ.userOff() : 0; };
 const fmt = v => v >= 9999.5 ? Math.round(v / 1000) + 'k' : v >= 999.5 ? (v / 1000).toFixed(1) + 'k' : v >= 9.95 ? String(Math.round(v)) : v > 0 ? v.toFixed(1) : '0';
-const fLocT = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const fLocT = t => new Date(t).toLocaleTimeString('en-GB', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }); // New York time, like the rest of the site
 const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 
 /* ---------- bars: each candle keeps buy and sell volume per 10 cents of displayed price ---------- */
