@@ -8,6 +8,7 @@ A clean, standalone website with every kind of XAU/USD liquidity map in one plac
 - **Confluence**: zones where two or more maps agree, with their chance of being hit.
 - **13 map pages**: Session pools (ICT), swing and equal highs/lows, fair value gaps, opening gaps (NDOG/NWOG), volume profile, VWAP and bands, pivot points, round numbers, ADR/AWR range, liquidation clusters (estimate), order-flow delta, options levels (GLD), retail positioning.
 - **Positioning**: Myfxbook retail outlook, GLD options walls, order flow and CFTC COT (managed money) history.
+- **Footprint chart**: buy and sell market orders at every price inside each candle (1m to 30m), with delta, point of control, 3:1 imbalances, stacked imbalance zones and big orders. Real trades from the Binance XAUUSDT perpetual (not COMEX), moved onto the spot price.
 - **Liquidity by hour**: average volume and range for each New York hour over the past year.
 
 **Data**

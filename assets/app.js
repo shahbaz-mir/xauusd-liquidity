@@ -113,7 +113,7 @@ function sidebar() {
   const fams = [['structure', 'Structure'], ['imbalance', 'Imbalance'], ['volume', 'Volume & flow'], ['reference', 'Reference levels'], ['positioning', 'Positioning']];
   $('side').innerHTML = `<div class="grp"><h4>Dashboard</h4><a href="#/"${on('#/')}>Overview</a><a href="#/chart"${on('#/chart')}>Liquidity chart</a><a href="#/sweeps"${on('#/sweeps')}>After the sweep</a><a href="#/confluence"${on('#/confluence')}>Confluence zones<span class="cnt">${Z ? Z.filter(z => z.score >= 2).length : ''}</span></a></div>` +
     fams.map(([f, n]) => `<div class="grp"><h4>${n}</h4>${MAPS.filter(m => m.fam === f).map(m => `<a href="#/map/${m.id}"${on('#/map/' + m.id)}>${sw(m.id)}${esc(m.name)}<span class="cnt" title="untaken levels within 3 ATR of price">${cnt(m.id)}</span></a>`).join('')}${f === 'positioning' ? `<a href="#/positioning"${on('#/positioning')}><span class="sw" style="background:var(--ink3)"></span>COT, options & retail</a>` : ''}</div>`).join('') +
-    `<div class="grp"><h4>Market</h4><a href="#/hours"${on('#/hours')}>Liquidity by hour</a><a href="#/about"${on('#/about')}>How it works</a></div>`;
+    `<div class="grp"><h4>Market</h4><a href="#/footprint"${on('#/footprint')}>Footprint chart</a><a href="#/hours"${on('#/hours')}>Liquidity by hour</a><a href="#/about"${on('#/about')}>How it works</a></div>`;
   document.querySelectorAll('#tabs a').forEach(a => { const h = a.getAttribute('href'); a.classList.toggle('on', location.hash === h || (h === '#/' && !location.hash.slice(2)) || (h === '#/maps' && location.hash.startsWith('#/map/')) || (h === '#/positioning' && location.hash === '#/cot')); });
 }
 function header() {
