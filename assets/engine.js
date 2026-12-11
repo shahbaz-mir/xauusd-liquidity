@@ -52,7 +52,9 @@ async function hist(int, batches, cb) {
   for (let i = 0; i < batches; i++) { const b = await getK(int, 1000, end); if (!b.length) break; out = b.concat(out.filter(x => x.t > b[b.length - 1].t)); end = b[0].t - 1; cb && cb(); if (b.length < 1000) break; }
   return out;
 }
-function merge(a, b) { if (!a || !a.length) return b; const m = new Map(a.map((x, i) => [x.t, i])); const r = a.slice(); for (const x of b) { m.has(x.t) ? r[m.get(x.t)] = x : r.push(x); } return r.sort((p, q) => p.t - q.t); }
+// the exchange candle replaces the tick-built one, but a high or low the live ticks already printed is kept:
+// otherwise a level tapped by a tick would flip back to untaken on the next refresh and its zone would blink
+function merge(a, b) { if (!a || !a.length) return b; const m = new Map(a.map((x, i) => [x.t, i])); const r = a.slice(); for (const x of b) { if (m.has(x.t)) { const o = r[m.get(x.t)]; r[m.get(x.t)] = o.lv ? { ...x, h: Math.max(x.h, o.h), l: Math.min(x.l, o.l), lv: 0, kh: 1 } : o.kh ? { ...x, h: Math.max(x.h, o.h), l: Math.min(x.l, o.l), kh: 1 } : x; } else r.push(x); } return r.sort((p, q) => p.t - q.t); }
 
 /* ---------- series helpers ---------- */
 function series(bars, tf) {
@@ -115,7 +117,7 @@ function tick(px) { // live price (XAU index, or PAXG in fallback mode): update 
   for (const [k, tf] of [['m1', 60e3], ['m5', M5], ['m15', M15], ['h1', H]]) {
     const a = raw[k]; if (!a || !a.length) continue; const t = Math.floor(now / tf) * tf; let b = a.at(-1);
     if (b.t < t) { b = { t, o: b.c, h: b.c, l: b.c, c: b.c, v: 0, tb: 0, lv: 1 }; a.push(b); fresh = true; } // lv = built from live ticks, replaced by the exchange candle on refresh
-    if (b.t === t) { b.c = p; b.h = Math.max(b.h, p); b.l = Math.min(b.l, p); }
+    if (b.t === t) { b.c = p; b.h = Math.max(b.h, p); b.l = Math.min(b.l, p); b.kh = 1; } // kh: keep the tick high/low when the exchange candle replaces it
     const s = S[k]; if (!s) continue;
     if (fresh || s.bars.length !== a.length) { fresh = true; continue; }
     const x = s.bars.at(-1); x.c = b.c + spotOff; x.h = b.h + spotOff; x.l = b.l + spotOff;
@@ -206,6 +208,7 @@ const MAPS = [
 ];
 const MAP = Object.fromEntries(MAPS.map(m => [m.id, m]));
 
+const TAKEN = new Map();
 function compute(T = Date.now()) {
   const G = S.h1, F = S.m15, V = S.m5; if (!G || !G.bars.length) return null;
   const c = V.bars.at(-1).c, a = G.atr[G.bars.length - 2] || G.atr.at(-1), a15 = F.atr[F.bars.length - 2], a5 = V.atr[V.bars.length - 2];
@@ -316,6 +319,10 @@ function compute(T = Date.now()) {
   if (rt) { if (rt.avgLong) add('retail', { kind: 'Retail average long entry', short: 'Retail L avg', p: rt.avgLong, ref: 1, w: 1.2 }); if (rt.avgShort) add('retail', { kind: 'Retail average short entry', short: 'Retail S avg', p: rt.avgShort, ref: 1, w: 1.2 }); }
 
   // side vs price, distance, chance of a touch
+  // once a level is taken it stays taken (a later candle revision or calibration change must not revive it)
+  if (Date.now() - T < 6e4) for (const l of L) { if (l.t0 == null || !l.side) continue; const key = l.map + '|' + l.kind + '|' + l.t0 + '|' + l.side; const was = TAKEN.get(key);
+    if (l.status !== 'live') { if (!was) TAKEN.set(key, { status: l.status, tt: l.tt, p: l.p }); } else if (was && Math.abs(was.p - l.p) < .05 * a) { l.status = was.status; l.tt = was.tt; } }
+  if (TAKEN.size > 5000) TAKEN.clear();
   L.forEach(l => { l.pos = l.p > c ? 1 : -1; l.dist = Math.abs(l.p - c); l.datr = l.dist / a; l.live = l.status === 'live'; l.ch1 = l.live ? chance(l.datr, l.pos, 1, T) : NaN; l.ch4 = l.live ? chance(l.datr, l.pos, 4, T) : NaN; });
   return { T, k, c, a, adr, awr, today, week, levels: L, vp: { y: vpY, t: vpT, w: vpW }, dprof, liq, sess: sessOf(T), vwapS: vs, op, rt };
 }
