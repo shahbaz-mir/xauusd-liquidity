@@ -87,7 +87,7 @@ class LChart {
     for (const x of cand) {
       if (L.length >= cap) break;
       const side = yc == null || Math.abs(x.y - yc) < GAP / 2 ? 0 : Math.sign(x.y - yc);
-      const ok = y => y >= 9 && y <= th - 9 && L.every(o => Math.abs(o.ly - y) >= GAP) && (!side || (side < 0 ? y <= yc - GAP / 2 : y >= yc + GAP / 2));
+      const ok = y => y >= 9 && y <= th - 9 && L.every(o => Math.abs(o.ly - y) >= GAP && (o.y - x.y) * (o.ly - y) >= 0) && (!side || (side < 0 ? y <= yc - GAP / 2 : y >= yc + GAP / 2));
       const tries = [x.y].concat(...L.map(o => [o.ly - GAP, o.ly + GAP]), [Math.max(9, Math.min(th - 9, x.y))]).filter(y => Math.abs(y - x.y) <= MAXS && ok(y)).sort((a, b) => Math.abs(a - x.y) - Math.abs(b - x.y));
       if (tries.length) { x.ly = tries[0]; L.push(x); }
     }
