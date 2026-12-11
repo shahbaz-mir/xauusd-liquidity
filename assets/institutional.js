@@ -63,7 +63,7 @@ P.institutional = {
       '<div class="card"><div class="hd"><h3>What is real and what is a proxy</h3></div><div class="bd note">' +
       `<b>Real data:</b> LBMA and COMEX window times, CFTC COT positioning (weekly), ${LQ.flows() && LQ.flows().retail && LQ.flows().retail.longPct != null ? 'Myfxbook retail positioning, ' : ''}the XAU spot index.<br>` +
       '<b>Proxy:</b> order book, whale tape and icebergs come from the Binance XAUUSDT perpetual, not COMEX or the London OTC market, so sizes are a fraction of real institutional size. Volume for VWAPs is the same perpetual\'s volume. Stop clusters and liquidation levels are estimates from structure.<br>' +
-      '<b>Not available free:</b> the COMEX GC depth of book (paid CME feed), bank client flow and dealer inventories, LBMA auction order imbalances, central bank orders, and live options gamma for gold${LQ.flows() && LQ.flows().options && LQ.flows().options.strikes ? '' : ' (GLD options are not connected right now)'}.</div></div>';
+      `<b>Not available free:</b> the COMEX GC depth of book (paid CME feed), bank client flow and dealer inventories, LBMA auction order imbalances, central bank orders, and live options gamma for gold${LQ.flows() && LQ.flows().options && LQ.flows().options.strikes ? '' : ' (GLD options are not connected right now)'}.</div></div>`;
     clearInterval(this.iv); this.iv = setInterval(() => { if (!document.getElementById('iw')) { clearInterval(this.iv); return; } this.fast(); }, 1000);
   },
   update() { this.slow(); this.fast(); },
