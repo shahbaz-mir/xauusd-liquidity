@@ -5,10 +5,11 @@
    and spot gold has no central tape, so these are the real orders of one large gold venue. */
 (() => {
 const { P, seg, onSeg, ptitle, money, $ } = window.LQUI, ub = () => window.LQUI.basis();
-const API = 'https://fapi.binance.com/fapi/v1/aggTrades?symbol=XAUUSDT&limit=1000', WS = 'wss://fstream.binance.com/ws/xauusdt@aggTrade';
+const API = 'https://fapi.binance.com/fapi/v1/aggTrades?symbol=XAUUSDT&limit=1000', // Binance moved futures trade streams to the /market route; the old /ws address is kept as a fallback
+WSS = ['wss://fstream.binance.com/market/ws/xauusdt@aggTrade', 'wss://fstream.binance.com/market/stream?streams=xauusdt@aggTrade', 'wss://fstream.binance.com/ws/xauusdt@aggTrade'];
 const TF = { '1': 60e3, '5': 300e3, '15': 900e3, '30': 1800e3 }, STEPS = [.1, .2, .5, 1, 2, 5, 10], KEEP = 24 * 3600e3;
 const FP = { tr: [], bars: new Map(), keys: [], tf: 300e3, off: 0, raw: false, lastId: 0, firstId: 0, filling: true, buf: [], state: 'idle', note: '',
-  started: false, lastEv: 0, lastTr: 0, src: '', backTo: 0, loadingMore: false, thr: Infinity, thrAuto: true, S: 1 };
+  started: false, lastEv: 0, lastTr: 0, src: '', backTo: 0, loadingMore: false, thr: Infinity, thrAuto: true, S: 1, wsMiss: 0, wsi: 0 };
 window.FP = FP;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const curOff = () => { const b = ub(); return LQ.src() === 'xau' && typeof b === 'number' && isFinite(b) ? -b + LQ.userOff() : 0; };
@@ -26,7 +27,7 @@ function addBar(x, i) { // i = the trade's index in FP.tr, so each candle knows 
   b.cells.set(k, c); if (b.d > b.dmax) b.dmax = b.d; if (b.d < b.dmin) b.dmin = b.d;
   if (!b.n) b.o = p; b.c = p; if (i < b.i0) b.i0 = i; b.i1 = Math.max(b.i1 ?? i, i); if (p > b.h) b.h = p; if (p < b.l) b.l = p; b.n++;
 }
-function rebuild() { FP.bars = new Map(); FP.keys = []; FP.tr.forEach(addBar); autoThr(); }
+function rebuild() { FP.bars = new Map(); FP.keys = []; FP.tr.forEach(addBar); autoThr(); FP.dirty = true; }
 function autoThr() { // a big trade = one of the largest 0.5% of orders in the loaded history
   if (!FP.thrAuto) return; const n = FP.tr.length; if (n < 200) { FP.thr = Infinity; return; }
   const s = []; for (let i = Math.max(0, n - 60000); i < n; i++) s.push(FP.tr[i].q); s.sort((a, b) => a - b); FP.thr = Math.max(s[Math.floor(s.length * .995)], 1);
@@ -35,7 +36,8 @@ function autoThr() { // a big trade = one of the largest 0.5% of orders in the l
 /* ---------- trades: newest page first, then the live stream, then older pages in the background ---------- */
 const conv = t => ({ t: +t.T, p: +t.p, q: +t.q, s: t.m ? -1 : 1, id: +t.a });
 function add(t) { // t: a raw aggTrade with a higher id than anything kept
-  const x = conv(t); if (!(x.p > 0 && x.q > 0)) return; FP.tr.push(x); FP.lastId = x.id; if (!FP.firstId) FP.firstId = x.id; addBar(x, FP.tr.length - 1); FP.lastTr = Date.now();
+  const x = conv(t); if (!(x.p > 0 && x.q > 0)) return; FP.tr.push(x); FP.lastId = x.id; if (!FP.firstId) FP.firstId = x.id; addBar(x, FP.tr.length - 1); FP.lastTr = Date.now(); FP.dirty = true; FP.cnt = (FP.cnt || 0) + 1;
+  if (t.E) FP.lag = Date.now() - +t.E; // how long the trade took to reach this browser
 }
 async function get(q) {
   const r = await fetch(API + q, { cache: 'no-store' }); if (r.status === 429 || r.status === 418) { FP.note = 'Binance asked to slow down; history paused.'; throw new Error('rate'); }
@@ -68,15 +70,16 @@ async function older(hours, maxPages) { // page backwards from the oldest trade 
 }
 function sock() {
   try { FP.ws && (FP.ws.onclose = null, FP.ws.close()); } catch (e) { }
-  let ws; try { ws = FP.ws = new WebSocket(WS); } catch (e) { setTimeout(sock, 5000); return; }
-  ws.onmessage = ev => { const m = JSON.parse(ev.data), j = m.data || m; if (j.e === 'aggTrade') { FP.src = 'stream'; onTrade(j); } };
+  const url = WSS[(FP.wsi || 0) % WSS.length]; let ws; try { ws = FP.ws = new WebSocket(url); } catch (e) { FP.wsi = (FP.wsi || 0) + 1; setTimeout(sock, 3000); return; }
+  ws.onmessage = ev => { const m = JSON.parse(ev.data), j = m.data || m; if (j.e === 'aggTrade') { FP.src = 'stream'; FP.wsMiss = 0; ws._got = true; FP.wsUrl = url; onTrade(j); } };
   ws.onopen = () => { FP.tries = 0; };
-  ws.onclose = () => { FP.tries = (FP.tries || 0) + 1; setTimeout(sock, Math.min(20e3, 2e3 * FP.tries)); };
+  ws.onclose = () => { FP.tries = (FP.tries || 0) + 1; if (!ws._got) FP.wsi = (FP.wsi || 0) + 1; setTimeout(sock, Math.min(20e3, 1e3 * Math.ceil(FP.tries / WSS.length))); };
   ws.onerror = () => { try { ws.close(); } catch (e) { } };
 }
-async function poll() { // the stream is quiet or blocked: ask for new trades every 3 seconds
-  if (FP.filling || !FP.lastId || Date.now() - FP.lastEv < 6000) return;
-  try { const a = await get('&fromId=' + (FP.lastId + 1)); FP.lastEv = Date.now(); FP.src = 'REST'; for (const t of a) if (+t.a > FP.lastId) add(t); } catch (e) { }
+async function poll() { // the stream is quiet or blocked: fetch new trades, and switch stream address if this one sends nothing
+  if (FP.filling || !FP.lastId || Date.now() - FP.lastEv < 3000) return;
+  try { const a = await get('&fromId=' + (FP.lastId + 1)); FP.lastEv = Date.now(); FP.src = 'REST'; let n = 0; for (const t of a) if (+t.a > FP.lastId) { add(t); n++; }
+    if (n && FP.ws && FP.ws.readyState === 1 && ++FP.wsMiss >= 2) { FP.wsMiss = 0; FP.wsi = (FP.wsi || 0) + 1; sock(); } } catch (e) { }
 }
 function trim() { const cut = Date.now() - KEEP; if (FP.tr.length && FP.tr[0].t < cut) { const i = FP.tr.findIndex(x => x.t >= cut); FP.tr = FP.tr.slice(i < 0 ? FP.tr.length : i); FP.firstId = FP.tr.length ? FP.tr[0].id : FP.firstId; rebuild(); } }
 FP.start = async () => {
@@ -87,7 +90,7 @@ FP.start = async () => {
   if (!a) { FP.state = 'blocked'; FP.filling = false; FP.buf = []; setTimeout(() => { FP.started = false; FP.start(); }, 60e3); return; }
   FP.tr = []; FP.firstId = 0; for (const t of a) add(t); FP.filling = false; FP.state = 'live';
   const q = FP.buf.sort((x, y) => x.a - y.a); FP.buf = []; if (q.length && +q[0].a > FP.lastId + 1) { FP.buf = q; fill(); } else for (const t of q) if (+t.a > FP.lastId) add(t);
-  autoThr(); setInterval(poll, 3000); setInterval(trim, 600e3); setInterval(autoThr, 30e3);
+  autoThr(); setInterval(poll, 1500); setInterval(trim, 600e3); setInterval(autoThr, 30e3);
   older(4, 60);
 };
 
@@ -102,9 +105,12 @@ function rowsOf(b, S) {
     if (c[1] >= minV && c[1] >= 3 * Math.max(hi ? hi[0] : 0, .1)) f |= 2; if (f) imb.set(r, f); }
   return { R, poc, mx, imb };
 }
+// closed candles never change, so their rows are kept until the candle gets a new trade or the row size changes
+function rowsC(b, S) { const c = b._rc; if (c && c.S === S && c.n === b.n) return c.v; const v = rowsOf(b, S); b._rc = { S, n: b.n, v }; return v; }
+function bigsC(b) { const c = b._bg; if (c && c.thr === FP.thr && c.n === b.n) return c.v; const v = []; if (isFinite(FP.thr)) for (let i = b.i0; i <= b.i1; i++) { const x = FP.tr[i]; if (x && x.q >= FP.thr) v.push(x); } b._bg = { thr: FP.thr, n: b.n, v }; return v; }
 function stacks(S) { // 3 or more imbalanced rows in a row: aggressive buyers or sellers stepped in there
   const out = [], keys = FP.keys;
-  keys.forEach((t, bi) => { const b = FP.bars.get(t), { imb } = rowsOf(b, S), rs = [...imb.keys()].sort((a, c) => a - c);
+  keys.forEach((t, bi) => { const b = FP.bars.get(t), { imb } = rowsC(b, S), rs = [...imb.keys()].sort((a, c) => a - c);
     for (const side of [1, 2]) { let run = []; const flush = () => { if (run.length >= 3) out.push({ t, bi, side: side === 1 ? 1 : -1, lo: run[0] * S, hi: (run.at(-1) + 1) * S, n: run.length }); run = []; };
       for (const r of rs) { if (!(imb.get(r) & side)) { flush(); continue; } if (run.length && r !== run.at(-1) + 1) flush(); run.push(r); } flush(); } });
   for (const z of out) { z.tested = null; for (let j = z.bi + 1; j < keys.length; j++) { const b = FP.bars.get(keys[j]); if (z.side > 0 ? b.l <= z.hi - S * .5 : b.h >= z.lo + S * .5) { z.tested = b.t; break; } } }
@@ -125,7 +131,7 @@ function draw(cv) {
   const range = Math.max(hi - lo, .5), S = st.step === 'auto' ? pickStep(range, CH - 20) : +st.step; FP.S = S;
   const r0 = Math.floor(lo / S), r1 = Math.floor(hi / S), nR = r1 - r0 + 1, rowH = Math.min(24, (CH - 20) / nR), top = (CH - nR * rowH) / 2;
   const yR = r => top + (r1 - r) * rowH, yP = p => top + (r1 + 1 - p / S) * rowH, text = rowH >= 11;
-  const rows = vis.map(b => rowsOf(b, S)); let maxV = 0; for (const x of rows) if (x.mx > maxV) maxV = x.mx;
+  const rows = vis.map(b => rowsC(b, S)); let maxV = 0; for (const x of rows) if (x.mx > maxV) maxV = x.mx;
   const x0 = CW - vis.length * colW; // newest candle on the right edge
   // untested stacked imbalance zones, from the candle that made them to the right edge
   if (st.zones) for (const z of FP.zones || []) { if (z.tested || z.hi < lo - S || z.lo > hi + S) continue; const ci = vis.findIndex(b => b.t === z.t); const zx = ci < 0 ? (z.t < vis[0].t ? 0 : CW) : x0 + ci * colW;
@@ -146,7 +152,7 @@ function draw(cv) {
     const upC = b.c >= b.o, col = upC ? '#2ee59d' : '#ff5f6d'; g.fillStyle = col; g.fillRect(X + 6, yP(b.h), 1.5, Math.max(1, yP(b.l) - yP(b.h)));
     const yo = yP(b.o), yc = yP(b.c); g.fillRect(X + 3.5, Math.min(yo, yc), 6, Math.max(1.5, Math.abs(yc - yo)));
     // big orders: circles at their price
-    if (st.big && isFinite(FP.thr)) for (let i = b.i0; i <= b.i1; i++) { const x = FP.tr[i]; if (!x || x.q < FP.thr) continue;
+    if (st.big) for (const x of bigsC(b)) {
       const rr = Math.min(16, 4 + 5 * Math.sqrt(x.q / FP.thr - .9)); g.beginPath(); g.arc(X + colW - 12, yP(x.p + FP.off), rr, 0, 7); g.fillStyle = x.s > 0 ? 'rgba(46,229,157,.35)' : 'rgba(255,95,109,.35)'; g.fill(); g.strokeStyle = x.s > 0 ? '#2ee59d' : '#ff5f6d'; g.lineWidth = 1.2; g.stroke(); }
     // bottom rows: delta, volume, time
     g.font = '11px Inter,system-ui'; g.textAlign = 'center'; const cx = X + colW / 2;
@@ -202,7 +208,11 @@ P.footprint = {
       tip.innerHTML = `<b>${fLocT(b.t)}</b> · $${money(row * V.S)}–${money((row + 1) * V.S)}<br>Bought ${c[0].toFixed(2)} oz · sold ${c[1].toFixed(2)} oz · delta ${(c[0] - c[1] >= 0 ? '+' : '−')}${Math.abs(c[0] - c[1]).toFixed(2)}<br><span class="faint">Candle: ${fmt(b.buy + b.sell)} oz, delta ${(b.d >= 0 ? '+' : '−')}${fmt(Math.abs(b.d))}, ${b.n.toLocaleString('en-US')} orders</span>`;
     };
     cv.onpointerleave = () => { $('fptip').style.display = 'none'; };
-    clearInterval(FP.raf); FP.raf = setInterval(() => { if (!document.getElementById('fpc')) { clearInterval(FP.raf); return; } draw(cv); }, 250);
+    // redraw on the next screen frame after every new trade (up to the screen's refresh rate, usually 60 times a second)
+    cancelAnimationFrame(FP.raf); let sig = '';
+    const frame = () => { if (!document.getElementById('fpc')) return; const s = [st.tf, st.step, st.pan, st.big, st.zones, FP.thr, cv.clientWidth, cv.clientHeight].join();
+      if (FP.dirty || s !== sig) { FP.dirty = false; sig = s; draw(cv); FP.frames = (FP.frames || 0) + 1; } FP.raf = requestAnimationFrame(frame); };
+    FP.dirty = true; FP.raf = requestAnimationFrame(frame);
     clearInterval(FP.slow); FP.slow = setInterval(() => { if (!document.getElementById('fpc')) { clearInterval(FP.slow); return; } P.footprint.panel(); }, 1000);
     P.footprint.panel();
   },
@@ -213,7 +223,8 @@ P.footprint = {
     $('fpraw').textContent = FP.raw && FP.state === 'live' ? 'The spot adjustment is not available in this browser, so prices here are the perpetual\'s own (a few dollars from spot).' : '';
     $('fpblock').innerHTML = FP.state === 'blocked' ? '<div class="callout" style="border-left-color:var(--dn)"><b>No trades yet.</b> Binance XAUUSDT trades are not reaching this browser. Binance blocks its futures data in some countries (for example the United States) and some networks block it too. This page tries again every minute.</div>' : '';
     const age = FP.lastEv ? (Date.now() - FP.lastEv) / 1000 : Infinity;
-    $('fps').textContent = FP.state === 'loading' ? 'loading trades…' : FP.state === 'blocked' ? 'not reachable' : `${FP.tr.length.toLocaleString('en-US')} orders since ${FP.tr.length ? fLocT(FP.tr[0].t) : '—'}${FP.loadingMore ? ' (loading older…)' : ''} · ${age < 8 ? 'live' : 'quiet ' + Math.round(age) + 's'}${FP.src === 'REST' ? ' (refreshed every 3 s)' : ''} · rows $${FP.S}`;
+    $('fps').textContent = FP.state === 'loading' ? 'loading trades…' : FP.state === 'blocked' ? 'not reachable' : `${FP.tr.length.toLocaleString('en-US')} orders since ${FP.tr.length ? fLocT(FP.tr[0].t) : '—'}${FP.loadingMore ? ' (loading older…)' : ''} · ${age < 8 ? 'live' : 'quiet ' + Math.round(age) + 's'}${FP.src === 'REST' ? ' (stream not reaching this browser, refreshed every 1.5 s)' : ` · ${FP.rate || 0} trades/s · redrawn on every trade`}${FP.src !== 'REST' && FP.lag != null && FP.lag >= 0 && FP.lag < 5000 ? ` · ${FP.lag} ms behind Binance` : ''} · rows $${FP.S}`;
+    FP.rate = FP.cnt || 0; FP.cnt = 0;
     // big orders, newest first
     const thr = FP.thr, big = []; if (isFinite(thr)) for (let i = FP.tr.length - 1; i >= 0 && big.length < 14; i--) if (FP.tr[i].q >= thr) big.push(FP.tr[i]);
     $('fpbs').textContent = isFinite(thr) ? `single orders of ${thr.toFixed(thr < 10 ? 1 : 0)} oz or more` : '';
