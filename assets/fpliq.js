@@ -18,7 +18,7 @@ const pct = (a, b) => b ? Math.round(100 * a / b) + '%' : '—';
 const FL = { sig: [], rec: null, key: '' };
 window.FPL = FL;
 
-function levelsNow() { const R = LQUI.R(); if (!R) return { L: [], Z: [] }; return { L: R.levels.filter(l => l.datr <= 4 && !l.ref), Z: LQ.confluence(R).filter(z => z.score >= 2) }; }
+function levelsNow() { const R = LQUI.R(); if (!R) return { L: [], Z: [] }; return { L: R.levels.filter(l => l.datr <= 4 && !l.ref && l.map !== 'fp'), Z: LQ.confluence(R).filter(z => z.score >= 2) }; }
 
 // signals on closed candles of the footprint's timeframe, prices moved onto spot (+FP.off) like the chart
 function scan() {
@@ -56,6 +56,23 @@ function scan() {
 }
 function load() { if (FL.saved) return FL.saved; try { FL.saved = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { } if (!FL.saved || typeof FL.saved !== 'object') FL.saved = {}; return FL.saved; }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(FL.saved)); } catch (e) { } }
+
+/* ---------- footprint as a liquidity map for the confluence zones ---------- */
+// untested stacked imbalance zones of the last 4 hours (5m candles, $0.5 rows), and confirmed sweep prices of the last 6 hours
+// that price has not closed back through
+FL.levels = () => {
+  const F = window.FP, R = window.FPR; if (!F || F.state !== 'live' || !R || !R._t || !F.tr.length) return [];
+  const now = Date.now(), key = [F.tr.length ? F.tr[0].id : 0, Math.floor(now / 15e3), F.off.toFixed(2)].join(); if (FL.lvKey === key) return FL.lv; FL.lvKey = key;
+  const C = R._t.candles(300e3, .5), off = F.off, out = [];
+  for (let j = Math.max(0, C.length - 48); j < C.length - 1; j++) { const b = C[j]; for (const z of (b.st || (b.st = R._t.stacksOf(b)))) {
+      const mid = (z.lo + z.hi) / 2; let tested = false; for (let k = j + 1; k < C.length && !tested; k++) tested = z.side > 0 ? C[k].l <= mid : C[k].h >= mid;
+      if (tested) continue;
+      out.push({ kind: `Footprint: ${z.n} stacked ${z.side > 0 ? 'buy' : 'sell'} imbalances at ${fT(b.t)} NY (untested)`, short: `FP ${z.side > 0 ? 'buy' : 'sell'} stack`, p: mid + off, lo: z.lo + off, hi: z.hi + off, t: b.t, status: 'live', w: Math.min(2, .5 + z.n / 4), dir: z.side }); } }
+  const sig = (scan(), FL.sig || []).filter(x => x.conf.length && x.t > now - 6 * 3600e3);
+  for (const x of sig) { let held = true; for (const b of C) if (b.t > x.t && b.t + 300e3 <= now && (x.d > 0 ? b.c + off < x.lvl : b.c + off > x.lvl)) { held = false; break; } if (!held) continue;
+    out.push({ kind: `Footprint: ${x.d > 0 ? 'sellside' : 'buyside'} sweep of ${x.names.join(' · ')} at ${fT(x.t)} NY, confirmed by ${x.conf.map(c => NAMES[c[0]].toLowerCase()).join(', ')}`, short: `FP ${x.conf.map(c => ({ abs: 'absorption', flip: 'delta flip', exh: 'exhaustion', stack: 'stack' })[c[0]]).join('+')}`, p: x.lvl, t: x.t, status: 'live', w: 1 + .5 * x.conf.length, dir: x.d }); }
+  FL.lv = out; return out;
+};
 
 /* ---------- overlay on the footprint canvas ---------- */
 function overlay() {
@@ -98,6 +115,19 @@ function card() {
   $('fpls').textContent = `${tfn}m candles (follows the chart's timeframe) · ${x.sig.length} sweeps in the loaded trades`;
 }
 const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';'), sgnM = v => (v >= 0 ? '+' : '−') + '$' + money(Math.abs(v));
+
+/* ---------- Confluence page: start the trades and list footprint signals at the zones ---------- */
+const PC = P.confluence;
+if (PC) { const m0 = PC.mount.bind(PC), u0 = PC.update.bind(PC);
+  PC.mount = (m, ...r) => { m0(m, ...r); if (window.FP && window.FP.start) window.FP.start();
+    const zt = $('zt'); const card = zt && zt.closest('.card'); if (card) card.insertAdjacentHTML('beforebegin', `<div class="card"><div class="hd"><h3>Footprint at the zones</h3><span class="sub" id="cfps"></span><span class="right"><a href="#/footprint">Footprint →</a></span></div><div class="bd note" style="padding-bottom:0">The footprint is now one of the maps: untested stacked imbalance zones (<b>FP buy/sell stack</b>) and prices where a sweep was confirmed by the footprint and still holds (<b>FP absorption</b>, <b>delta flip</b>, <b>exhaustion</b>). They count toward a zone's score like any other map. Below: the latest sweeps of a liquidity level and what the footprint said.</div><div class="bd flush" id="cfp"></div></div>`); };
+  PC.update = () => { u0(); const el = $('cfp'); if (!el) return; const F = window.FP;
+    if (!F || F.state !== 'live') { el.innerHTML = `<div class="empty">${F && F.state === 'blocked' ? 'Binance XAUUSDT trades do not reach this browser, so there is no footprint here.' : 'Loading Binance gold trades for the footprint…'}</div>`; return; }
+    const R = LQUI.R(), Zs = LQ.confluence(R).filter(z => z.score >= 2), fz = Zs.filter(z => z.items.some(i => i.map === 'fp')), x = scan() || FL, sig = (x.sig || []).slice().reverse().slice(0, 10);
+    $('cfps').textContent = `${fz.length} of ${Zs.length} zones have footprint in them · 5m trades since ${F.tr.length ? fT(F.tr[0].t) : '—'} NY`;
+    el.innerHTML = (fz.length ? `<table class="t"><thead><tr><th>Zone</th><th>Footprint in it</th><th class="r">Maps</th><th class="r">Distance</th></tr></thead><tbody>${fz.sort((a, b) => b.p - a.p).map(z => `<tr><td class="num ${z.pos > 0 ? 'up' : 'dn'}"><b>${money(z.p)}</b> <span class="faint">${money(z.lo)}–${money(z.hi)}</span></td><td>${z.items.filter(i => i.map === 'fp').map(i => `<span class="tag" title="${esc(i.kind)}" style="border-color:${i.dir > 0 ? 'var(--up)' : 'var(--dn)'}">${esc(i.short)}</span>`).join(' ')} <span class="faint">${esc([...new Set(z.items.filter(i => i.map !== 'fp').map(i => i.short))].slice(0, 4).join(' · '))}</span></td><td class="r num"><b>${z.score}</b></td><td class="r num">$${money(Math.abs(z.p - R.c))}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No zone has footprint in it right now.</div>') +
+      (sig.length ? `<table class="t"><thead><tr><th>5m candle (NY)</th><th>Sweep</th><th>Level</th><th>Footprint</th><th class="r">${HZ} candles later</th></tr></thead><tbody>${sig.map(s => `<tr><td class="faint">${fT(s.t)}</td><td>${s.d > 0 ? '<span class="up">Swept low ▲</span>' : '<span class="dn">Swept high ▼</span>'}</td><td>${esc(s.names.join(' · '))} <span class="faint">${money(s.lvl)}</span>${s.zone ? ` <span class="tag">zone ${s.zone}</span>` : ''}</td><td>${s.conf.length ? s.conf.map(c => `<span class="tag" title="${esc(c[1])}">${NAMES[c[0]]}</span>`).join(' ') : '<span class="faint">none</span>'}</td><td class="r num">${s.m == null ? '<span class="faint">waiting</span>' : `<span class="${s.m * s.d > 0 ? 'up' : 'dn'}">${s.m * s.d > 0 ? 'Right' : 'Wrong'}</span> <span class="faint">${sgnM(s.m)}</span>`}</td></tr>`).join('')}</tbody></table>` : '');
+  }; }
 
 /* ---------- hook into the footprint page ---------- */
 const base = P.footprint; if (!base) return; const mount0 = base.mount.bind(base), panel0 = base.panel.bind(base);

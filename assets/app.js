@@ -203,7 +203,7 @@ P.chart = {
 P.confluence = {
   mount(m) {
     this.band = .15;
-    m.innerHTML = ptitle('Confluence zones', 'Every untaken level from all 14 maps, grouped where they sit close together. The more different maps agree on a price, the more orders are likely resting there.') +
+    m.innerHTML = ptitle('Confluence zones', 'Every untaken level from all 15 maps, grouped where they sit close together. The more different maps agree on a price, the more orders are likely resting there.') +
       `<div class="card"><div class="hd"><h3>Zones on the chart</h3><span class="sub">2 or more maps agreeing</span><span class="right">${seg('zb', [['.1', 'Tight'], ['.15', 'Normal'], ['.25', 'Wide']], '.15')}${seg('ztf', [['1m', '1m'], ['5m', '5m'], ['15m', '15m'], ['1h', '1h']], '15m')}</span></div><div class="chartbox" id="zc"></div></div>` +
       '<div class="card"><div class="hd"><h3>Strategy test: order block + confluence zone</h3><span class="sub" id="obsub"></span></div><div class="bd note" id="obn"></div><div class="bd flush" id="obt"></div></div>' +
       '<div class="card"><div class="hd"><h3>Backtest: zone break + 1m structure shift</h3><span class="sub" id="zbsub"></span></div><div class="bd note" id="zbn"></div><div class="bd flush" id="zbt"></div></div>' +
@@ -220,7 +220,7 @@ P.confluence = {
   },
 };
 P.maps = {
-  mount(m) { m.innerHTML = ptitle('All liquidity maps', '14 ways traders map gold liquidity. Open one to see it alone on the chart with every level and its odds.') + '<div class="card"><div class="bd flush"><div class="mapcards" id="mc"></div></div></div>'; },
+  mount(m) { m.innerHTML = ptitle('All liquidity maps', '15 ways traders map gold liquidity. Open one to see it alone on the chart with every level and its odds.') + '<div class="card"><div class="bd flush"><div class="mapcards" id="mc"></div></div></div>'; },
   update() {
     $('mc').innerHTML = MAPS.map(m => { const L = R.levels.filter(l => l.map === m.id && l.live), a = L.filter(l => l.pos > 0).sort((x, y) => x.p - y.p)[0], b = L.filter(l => l.pos < 0).sort((x, y) => y.p - x.p)[0];
       return `<a class="mapcard" href="#/map/${m.id}"><div class="n">${sw(m.id)}${esc(m.name)}</div><div class="note" style="margin-top:6px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden">${esc(m.desc)}</div><div class="x"><span class="up">▲ ${a ? money(a.p) : '—'}</span><span class="dn">▼ ${b ? money(b.p) : '—'}</span><span>${L.length} untaken</span></div></a>`; }).join('');
@@ -325,7 +325,7 @@ P.hours = {
 P.about = {
   mount(m) {
     m.innerHTML = ptitle('How it works', 'What each map is, where the data comes from and how the odds are measured.') +
-      `<div class="card"><div class="hd"><h3>The 14 maps</h3></div><div class="bd flush"><table class="t"><tbody>${MAPS.map(x => `<tr><td style="white-space:nowrap;vertical-align:top"><a href="#/map/${x.id}" style="color:var(--ink);display:inline-flex;gap:8px;align-items:center;font-weight:600">${sw(x.id)}${esc(x.name)}</a></td><td class="note">${esc(x.desc)}</td></tr>`).join('')}</tbody></table></div></div>` +
+      `<div class="card"><div class="hd"><h3>The 15 maps</h3></div><div class="bd flush"><table class="t"><tbody>${MAPS.map(x => `<tr><td style="white-space:nowrap;vertical-align:top"><a href="#/map/${x.id}" style="color:var(--ink);display:inline-flex;gap:8px;align-items:center;font-weight:600">${sw(x.id)}${esc(x.name)}</a></td><td class="note">${esc(x.desc)}</td></tr>`).join('')}</tbody></table></div></div>` +
       `<div class="card"><div class="hd"><h3>Data and odds</h3></div><div class="bd note"><p><b>Prices.</b> Candles are the Binance XAUUSDT index price, a composite of spot gold quotes, so they follow XAU/USD spot (1h for a year, 15m for about 10 days, 5m for about 3 days). Volume and buy/sell delta come from the XAUUSDT perpetual. The live price updates every second. Spot quotes differ by a dollar or two between brokers, so expect small differences against your broker's chart. If that feed is blocked on your network, the site falls back to PAXG/USDT shifted to spot.</p><p><b>"Hit in 1h / 4h".</b> For every hour of the past year, the site measured how far price travelled above and below the hour's close during the next 1 and 4 hours, in units of the 1h ATR, separately for Asia, London, New York AM and New York PM. A level's chance is the share of past hours in the current session where price travelled at least that far. It is a base rate by distance, the same for every map, so compare it with how many maps agree on the level.</p><p><b>Positioning.</b> A GitHub Action runs every hour on weekdays (<code>scripts/flows.cjs</code>) and saves CFTC Commitments of Traders for COMEX gold, the GLD option chain (CBOE, or Tradier with a <code>TRADIER_TOKEN</code> secret) and the Myfxbook community outlook (with <code>MYFXBOOK_EMAIL</code> / <code>MYFXBOOK_PASSWORD</code> secrets) to <code>data/flows.json</code>.</p><p><b>Confluence.</b> Untaken levels from every map within 0.15 ATR of each other are merged. The score is how many different maps put a level there.</p><p>Statistics and indicator levels only. Not financial advice.</p></div></div>`;
   },
   update() {},
