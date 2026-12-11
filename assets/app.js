@@ -79,15 +79,22 @@ class LChart {
     const vis = this.groups.map(g => ({ g, y: this.cs.priceToCoordinate(g.p) })).filter(x => x.y != null && x.y > 6 && x.y < th - 6);
     // zones
     for (const { g } of vis) if (g.lo != null) { const a = this.cs.priceToCoordinate(g.hi), b = this.cs.priceToCoordinate(g.lo); if (a == null || b == null) continue; html += `<div class="zone" style="top:${Math.min(a, b)}px;height:${Math.max(2, Math.abs(b - a))}px;width:${pw}px;background:${g.col}${g.dim ? '10' : '26'};border-color:${g.col}${g.dim ? '33' : '88'}"></div>`; }
-    // labels: keep the strongest that fit, then push apart so none overlap
-    const GAP = 19, cap = Math.max(4, Math.floor((th - 10) / GAP));
-    let L = vis.filter(x => !x.g.dim).concat(vis.filter(x => x.g.dim).sort((a, b) => Math.abs(a.g.p - R.c) - Math.abs(b.g.p - R.c)).slice(0, 4)); if (L.length > cap) L = L.sort((a, b) => b.g.w - a.g.w).slice(0, cap);
-    L.sort((a, b) => a.y - b.y); L.forEach((x, i) => { x.ly = i ? Math.max(x.y, L[i - 1].ly + GAP) : Math.max(x.y, 9); });
-    if (L.length && L.at(-1).ly > th - 9) { L.at(-1).ly = th - 9; for (let i = L.length - 2; i >= 0; i--) L[i].ly = Math.min(L[i].ly, L[i + 1].ly - GAP); }
+    // labels: place the strongest first, each as close to its own line as it fits; a label never moves far
+    // from its line or crosses the current price, and labels that cannot fit near their line are left off
+    const GAP = 19, MAXS = GAP * 1.6, yc = this.cs.priceToCoordinate(R.c), cap = Math.max(4, Math.floor((th - 10) / GAP));
+    const cand = vis.filter(x => !x.g.dim).sort((a, b) => b.g.w - a.g.w).concat(vis.filter(x => x.g.dim).sort((a, b) => Math.abs(a.g.p - R.c) - Math.abs(b.g.p - R.c)).slice(0, 4));
+    const L = [];
+    for (const x of cand) {
+      if (L.length >= cap) break;
+      const side = yc == null || Math.abs(x.y - yc) < GAP / 2 ? 0 : Math.sign(x.y - yc);
+      const ok = y => y >= 9 && y <= th - 9 && L.every(o => Math.abs(o.ly - y) >= GAP) && (!side || (side < 0 ? y <= yc - GAP / 2 : y >= yc + GAP / 2));
+      const tries = [x.y].concat(...L.map(o => [o.ly - GAP, o.ly + GAP]), [Math.max(9, Math.min(th - 9, x.y))]).filter(y => Math.abs(y - x.y) <= MAXS && ok(y)).sort((a, b) => Math.abs(a - x.y) - Math.abs(b - x.y));
+      if (tries.length) { x.ly = tries[0]; L.push(x); }
+    }
     for (const x of L) {
       const g = x.g, names = [...new Set(g.list.map(i => i.txt))], txt = g.obp && names.length === 1 ? names[0] : names.length > 3 ? names.slice(0, 3).join(' · ') + ` +${names.length - 3}` : names.join(' · ');
       const sub = g.list[0].sub ? `<span class="pp">${esc(g.list[0].sub)}</span>` : '';
-      if (Math.abs(x.ly - x.y) > 2) html += `<div class="lead" style="top:${x.y}px;right:0;width:6px;background:${g.col}"></div>`;
+      if (Math.abs(x.ly - x.y) > 2) html += `<div class="lead" style="top:${x.y}px;right:0;width:9px;background:${g.col}"></div><div class="lead" style="top:${Math.min(x.y, x.ly)}px;right:4px;width:1px;height:${Math.abs(x.ly - x.y)}px;background:${g.col}"></div>`;
       html += `<div class="lab${g.dim ? ' dim' : ' hot'}${g.obp ? ' obp' : ''}" style="top:${x.ly}px;right:8px${g.dim ? '' : `;border-left:3px solid ${g.col}`}"><span class="sw" style="background:${g.col}"></span>${esc(txt)}${sub}<span class="pp">${money(g.p)}</span></div>`;
     }
     this.ov.innerHTML = html;
@@ -96,18 +103,22 @@ class LChart {
 }
 
 /* ---------- shared bits ---------- */
+// setup hints (repository secrets) are only for the site owner: open the site with ?setup to see them
+const OWNER = /[?&]setup\b/.test(location.search);
+// options and retail come from data/flows.json; when that feed has no data, show n/a instead of 0
+function noData(id) { const f = LQ.flows(); return id === 'options' ? !(f && f.options && f.options.strikes) : id === 'retail' ? !(f && f.retail && f.retail.longPct != null) : false; }
 function sidebar() {
-  const cnt = id => R ? R.levels.filter(l => l.map === id && l.live && l.datr <= (id === 'ob' ? 6 : 3)).length : '';
+  const cnt = id => !R ? '' : noData(id) ? '—' : R.levels.filter(l => l.map === id && l.live && l.datr <= (id === 'ob' ? 6 : 3)).length;
   const on = h => location.hash === h || (h === '#/' && (location.hash === '' || location.hash === '#')) ? ' class="on"' : '';
   const fams = [['structure', 'Structure'], ['imbalance', 'Imbalance'], ['volume', 'Volume & flow'], ['reference', 'Reference levels'], ['positioning', 'Positioning']];
   $('side').innerHTML = `<div class="grp"><h4>Dashboard</h4><a href="#/"${on('#/')}>Overview</a><a href="#/chart"${on('#/chart')}>Liquidity chart</a><a href="#/sweeps"${on('#/sweeps')}>After the sweep</a><a href="#/confluence"${on('#/confluence')}>Confluence zones<span class="cnt">${Z ? Z.filter(z => z.score >= 2).length : ''}</span></a></div>` +
-    fams.map(([f, n]) => `<div class="grp"><h4>${n}</h4>${MAPS.filter(m => m.fam === f).map(m => `<a href="#/map/${m.id}"${on('#/map/' + m.id)}>${sw(m.id)}${esc(m.name)}<span class="cnt">${cnt(m.id)}</span></a>`).join('')}${f === 'positioning' ? `<a href="#/positioning"${on('#/positioning')}><span class="sw" style="background:var(--ink3)"></span>COT, options & retail</a>` : ''}</div>`).join('') +
+    fams.map(([f, n]) => `<div class="grp"><h4>${n}</h4>${MAPS.filter(m => m.fam === f).map(m => `<a href="#/map/${m.id}"${on('#/map/' + m.id)}>${sw(m.id)}${esc(m.name)}<span class="cnt" title="untaken levels within 3 ATR of price">${cnt(m.id)}</span></a>`).join('')}${f === 'positioning' ? `<a href="#/positioning"${on('#/positioning')}><span class="sw" style="background:var(--ink3)"></span>COT, options & retail</a>` : ''}</div>`).join('') +
     `<div class="grp"><h4>Market</h4><a href="#/hours"${on('#/hours')}>Liquidity by hour</a><a href="#/about"${on('#/about')}>How it works</a></div>`;
   document.querySelectorAll('#tabs a').forEach(a => { const h = a.getAttribute('href'); a.classList.toggle('on', location.hash === h || (h === '#/' && !location.hash.slice(2)) || (h === '#/maps' && location.hash.startsWith('#/map/')) || (h === '#/positioning' && location.hash === '#/cot')); });
 }
 function header() {
   if (!R) return; const dop = R.levels.find(l => l.kind === 'Daily open (6 PM)'), ch = dop ? R.c - dop.p : 0;
-  $('px').textContent = money(R.c); $('chg').textContent = dop ? `${ch >= 0 ? '+' : '−'}${money(Math.abs(ch))} (${(ch / dop.p * 100).toFixed(2)}%)` : ''; $('chg').className = 'chg num ' + (ch >= 0 ? 'up' : 'dn');
+  $('px').textContent = money(R.c); $('px').title = LQ.src() === 'xau' ? 'XAU/USD spot index' : 'Estimated from PAXG, because the XAU/USD index feed is not reachable from this browser'; $('chg').textContent = dop ? `${ch >= 0 ? '+' : '−'}${money(Math.abs(ch))} (${(ch / dop.p * 100).toFixed(2)}%)` : ''; $('chg').className = 'chg num ' + (ch >= 0 ? 'up' : 'dn');
   const p = LQ.ny(Date.now()); $('sess').textContent = `${SESS[R.sess]} · ${String(p.h).padStart(2, '0')}:${String(p.mi).padStart(2, '0')} New York`;
   document.title = `${money(R.c)} · XAU Liquidity`;
 }
@@ -158,8 +169,8 @@ P.overview = {
     const more = d.up && d.dn ? (d.up.ch1 > d.dn.ch1 + .05 ? 'The pool above is more likely to be reached first.' : d.dn.ch1 > d.up.ch1 + .05 ? 'The pool below is more likely to be reached first.' : 'Both sides are about equally likely in the next hour.') : '';
     $('dol').innerHTML = dl(d.up, 1) + dl(d.dn, -1) + `<p class="note" style="margin:10px 0 0">${more} Chances come from how far price travelled in the next 1 and 4 hours on every ${SESS[R.sess]} hour of the past year, at this distance in ATR.</p>`;
     $('aft').innerHTML = verdictCardHTML(LQ.verdictsNow(R));
-    $('mg').innerHTML = `<table class="t"><thead><tr><th>Map</th><th class="r">Nearest above</th><th class="r">Nearest below</th><th class="r">Untaken</th></tr></thead><tbody>${MAPS.map(m => { const L = R.levels.filter(l => l.map === m.id && l.live), a = L.filter(l => l.pos > 0).sort((x, y) => x.p - y.p)[0], b = L.filter(l => l.pos < 0).sort((x, y) => y.p - x.p)[0];
-      return `<tr><td><a href="#/map/${m.id}" style="color:var(--ink);display:inline-flex;align-items:center;gap:8px">${sw(m.id)}${esc(m.name)}</a></td><td class="r num">${a ? `${money(a.p)} <span class="faint">${esc(a.short)}</span>` : '<span class="faint">—</span>'}</td><td class="r num">${b ? `${money(b.p)} <span class="faint">${esc(b.short)}</span>` : '<span class="faint">—</span>'}</td><td class="r num">${L.length || '<span class="faint">0</span>'}</td></tr>`; }).join('')}</tbody></table>`;
+    $('mg').innerHTML = `<table class="t"><thead><tr><th>Map</th><th class="r">Nearest above</th><th class="r">Nearest below</th><th class="r" title="all untaken levels, at any distance">Untaken</th></tr></thead><tbody>${MAPS.map(m => { const L = R.levels.filter(l => l.map === m.id && l.live), a = L.filter(l => l.pos > 0).sort((x, y) => x.p - y.p)[0], b = L.filter(l => l.pos < 0).sort((x, y) => y.p - x.p)[0];
+      return `<tr><td><a href="#/map/${m.id}" style="color:var(--ink);display:inline-flex;align-items:center;gap:8px">${sw(m.id)}${esc(m.name)}</a></td><td class="r num">${a ? `${money(a.p)} <span class="faint">${esc(a.short)}</span>` : '<span class="faint">—</span>'}</td><td class="r num">${b ? `${money(b.p)} <span class="faint">${esc(b.short)}</span>` : '<span class="faint">—</span>'}</td><td class="r num">${noData(m.id) ? '<span class="faint">n/a</span>' : L.length || '<span class="faint">0</span>'}</td></tr>`; }).join('')}</tbody></table>`;
     const top = [1, -1].flatMap(sd => Z.filter(z => z.pos === sd && z.datr <= 2.5 && (z.score >= 3 || z.items.some(l => (l.map === 'pools' && !l.ref) || l.eq))).sort((x, y) => y.weight - x.weight).slice(0, 5));
     this.ch.opt.zones = top.map(z => ({ ...z, lo: z.p, hi: z.p })); this.ch.levels(R);
     this.ch.live();
@@ -168,9 +179,9 @@ P.overview = {
 P.chart = {
   mount(m) {
     let st = JSON.parse(localStorage.getItem('lq-maps') || 'null') || ['pools', 'swings', 'ob', 'fvg', 'gaps', 'vp']; if (!localStorage.getItem('lq-ob')) { if (!st.includes('ob')) st = st.concat('ob'); localStorage.setItem('lq-ob', '1'); }
-    this.maps = new Set(st); this.taken = true;
+    this.maps = new Set(st); this.taken = false;
     m.innerHTML = ptitle('Liquidity chart', 'Switch maps on and off. Labels never overlap: nearby levels share one label, and when space runs out only the strongest are named.') +
-      `<div class="card"><div class="hd"><h3>XAU/USD</h3><span class="sub" id="csub"></span><span class="right">${seg('ctf', [['1m', '1m'], ['5m', '5m'], ['15m', '15m'], ['1h', '1h']], '15m')}<div class="seg"><button id="tk" class="on">Show taken</button></div><div class="seg"><button id="allm">All</button><button id="nonem">None</button></div></span></div>` +
+      `<div class="card"><div class="hd"><h3>XAU/USD</h3><span class="sub" id="csub"></span><span class="right">${seg('ctf', [['1m', '1m'], ['5m', '5m'], ['15m', '15m'], ['1h', '1h']], '15m')}<div class="seg"><button id="tk">Show taken</button></div><div class="seg"><button id="allm">All</button><button id="nonem">None</button></div></span></div>` +
       `<div class="chipsel" id="cm">${MAPS.map(x => `<label class="${this.maps.has(x.id) ? 'on' : ''}" data-id="${x.id}">${sw(x.id)}${esc(x.name)}</label>`).join('')}</div><div class="chartbox" id="cc"></div>` +
       `<div class="legend"><span><span class="sw" style="background:var(--f-structure)"></span>Structure</span><span><span class="sw" style="background:var(--f-imbalance)"></span>Imbalance</span><span><span class="sw" style="background:var(--f-volume)"></span>Volume & flow</span><span><span class="sw" style="background:var(--f-reference)"></span>Reference</span><span><span class="sw" style="background:var(--f-positioning)"></span>Positioning</span><span>Solid line = stronger level, dashed = minor, shaded = zone</span></div></div>` +
       '<div class="card"><div class="hd"><h3>Levels shown</h3><span class="sub">within 3 ATR of price</span></div><div class="bd flush" id="ct"></div></div>';
@@ -217,7 +228,7 @@ P.maps = {
 };
 P.map = {
   mount(m, id) {
-    const M = MAP[id]; if (!M) { location.hash = '#/maps'; return; } this.id = id; this.taken = true;
+    const M = MAP[id]; if (!M) { location.hash = '#/maps'; return; } this.id = id; this.taken = false;
     const side = ['vp', 'delta', 'liq', 'options', 'retail'].includes(id);
     m.innerHTML = ptitle(`${sw(id).replace('class="sw"', 'class="sw" style="width:14px;height:14px;display:inline-block;margin-right:10px;vertical-align:2px;background:var(--f-' + M.fam + ')"')}${esc(M.name)}`, esc(M.desc)) + '<div class="kpis" id="mk" style="grid-template-columns:repeat(4,minmax(0,1fr))"></div>' +
       `<div class="card"><div class="hd"><h3>${esc(M.name)} on the chart</h3><span class="right">${seg('mtf', [['1m', '1m'], ['5m', '5m'], ['15m', '15m'], ['1h', '1h']], id === 'fvg' || id === 'gaps' || id === 'pivots' ? '1h' : '15m')}<div class="seg"><button id="mtk"${this.taken ? ' class="on"' : ''}>Show taken</button></div></span></div><div class="${side ? 'two' : ''}"><div class="chartbox" id="mcc"></div>${side ? '<div class="aside" id="mside"></div>' : ''}</div></div>` +
@@ -253,10 +264,10 @@ function mapSide(id) {
   if (id === 'retail') return retailCard(true);
   return '';
 }
-function optMissing() { const st = LQ.flows() && LQ.flows().status && LQ.flows().status.options; return `<div class="empty">Options data is not available right now.${st ? `<br><span class="faint">${esc(st.msg)}</span>` : ''}<br><br><span class="note">CBOE blocks GitHub's servers. Add a free Tradier developer token as the <b>TRADIER_TOKEN</b> repository secret to turn this on.</span></div>`; }
+function optMissing() { const st = LQ.flows() && LQ.flows().status && LQ.flows().status.options; return `<div class="empty">Options data is not available right now.${st && OWNER ? `<br><span class="faint">${esc(st.msg)}</span>` : ''}${OWNER ? `<br><br><span class="note">CBOE blocks GitHub's servers. Add a free Tradier developer token as the <b>TRADIER_TOKEN</b> repository secret to turn this on.</span>` : ''}</div>`; }
 function retailCard(compact) {
   const f = LQ.flows(), rt = f && f.retail;
-  if (!rt || rt.longPct == null) return `<div class="empty">Retail positioning is not connected.<br><br><span class="note">Add <b>MYFXBOOK_EMAIL</b> and <b>MYFXBOOK_PASSWORD</b> as repository secrets (a free Myfxbook account) and the hourly job pulls the XAUUSD community outlook.</span></div>`;
+  if (!rt || rt.longPct == null) return `<div class="empty">Retail positioning is not available right now.${OWNER ? `<br><br><span class="note">Add <b>MYFXBOOK_EMAIL</b> and <b>MYFXBOOK_PASSWORD</b> as repository secrets (a free Myfxbook account) and the hourly job pulls the XAUUSD community outlook.</span>` : ''}</div>`;
   return `<div style="padding:14px 16px"><div class="lsbar"><div style="width:${rt.longPct}%;background:var(--up)">${Math.round(rt.longPct)}% long</div><div style="width:${rt.shortPct}%;background:var(--dn)">${Math.round(rt.shortPct)}% short</div></div>
     <table class="t" style="margin-top:12px"><tbody><tr><td>Average long entry</td><td class="r num"><b>${money(rt.avgLong)}</b> <span class="faint">${R.c > rt.avgLong ? 'in profit' : 'under water'}</span></td></tr><tr><td>Average short entry</td><td class="r num"><b>${money(rt.avgShort)}</b> <span class="faint">${R.c < rt.avgShort ? 'in profit' : 'under water'}</span></td></tr>${compact ? '' : `<tr><td>Long / short volume (lots)</td><td class="r num">${num(rt.longVol)} / ${num(rt.shortVol)}</td></tr>`}<tr><td>Updated</td><td class="r">${fmtAgo(Date.parse(rt.asof))}</td></tr></tbody></table>
     <p class="note">Crowd read: ${rt.longPct >= 60 ? 'retail is heavily long, so the stops below their average long entry are the obvious liquidity.' : rt.shortPct >= 60 ? 'retail is heavily short, so the stops above their average short entry are the obvious liquidity.' : 'retail is fairly balanced.'}</p></div>`;
@@ -298,7 +309,7 @@ function cotChart(C) {
 P.hours = {
   mount(m) {
     m.innerHTML = ptitle('Liquidity by hour', 'How much gold trades in each hour of the day, averaged over the past year, so you know when liquidity is thick and when moves come fast on thin books. Hours are New York time; your local time is shown alongside.') +
-      '<div class="card"><div class="hd"><h3>Average volume per hour</h3><span class="sub">Binance XAUUSDT, past 12 months</span></div><div class="bd" id="hv"></div></div><div class="card"><div class="hd"><h3>Average range per hour ($)</h3></div><div class="bd" id="hr"></div></div><div class="card"><div class="hd"><h3>Table</h3></div><div class="bd flush" id="ht"></div></div>';
+      '<div class="card"><div class="hd"><h3>Average volume per hour (oz)</h3><span class="sub">ounces of gold traded on the Binance XAUUSDT perpetual, past 12 months</span></div><div class="bd" id="hv"></div></div><div class="card"><div class="hd"><h3>Average range per hour ($)</h3></div><div class="bd" id="hr"></div></div><div class="card"><div class="hd"><h3>Table</h3></div><div class="bd flush" id="ht"></div></div>';
   },
   update() {
     const st = LQ.stats(); if (!st) return; const hs = st.hours, cur = LQ.ny(Date.now()).h;
@@ -308,7 +319,7 @@ P.hours = {
     $('hv').innerHTML = bars(x => x.vol, v => num(v)) + '<div class="legend" style="padding:8px 0 0;border:0"><span><span class="sw" style="background:var(--f-imbalance)"></span>Asia 6 PM–2 AM</span><span><span class="sw" style="background:var(--f-structure)"></span>London 2–7 AM</span><span><span class="sw" style="background:var(--f-volume)"></span>New York AM 7 AM–12 PM</span><span><span class="sw" style="background:var(--f-reference)"></span>New York PM 12–5 PM</span><span><span class="sw" style="background:var(--line)"></span>Maintenance hour</span></div>';
     $('hr').innerHTML = bars(x => x.range, v => '$' + v.toFixed(1));
     const mxv = Math.max(...hs.map(x => x.vol)), now = Date.now(), offH = h => { const d = new Date(now); const p = LQ.ny(now); const diff = h - p.h; return fLoc.format(new Date(now + diff * 36e5 - p.mi * 6e4)); };
-    $('ht').innerHTML = `<table class="t"><thead><tr><th>New York</th><th>Your time (${esc(tzName)})</th><th>Session</th><th class="r">Avg volume</th><th style="width:30%">Liquidity</th><th class="r">Avg range</th></tr></thead><tbody>${hs.map(x => `<tr class="${x.h === cur ? 'price' : ''}"><td>${String(x.h).padStart(2, '0')}:00</td><td>${offH(x.h)}</td><td>${x.h === 17 ? 'Maintenance' : SESS[LQ.sessOf(Date.UTC(2026, 0, 6, (x.h + 5) % 24))]}</td><td class="r num">${num(x.vol)}</td><td><div class="meter" style="margin:0"><i style="width:${Math.round(x.vol / mxv * 100)}%"></i></div></td><td class="r num">$${x.range.toFixed(2)}</td></tr>`).join('')}</tbody></table>`;
+    $('ht').innerHTML = `<table class="t"><thead><tr><th>New York</th><th>Your time (${esc(tzName)})</th><th>Session</th><th class="r">Avg volume (oz)</th><th style="width:30%">Liquidity</th><th class="r">Avg range</th></tr></thead><tbody>${hs.map(x => `<tr class="${x.h === cur ? 'price' : ''}"><td>${String(x.h).padStart(2, '0')}:00</td><td>${offH(x.h)}</td><td>${x.h === 17 ? 'Maintenance' : SESS[LQ.sessOf(Date.UTC(2026, 0, 6, (x.h + 5) % 24))]}</td><td class="r num">${num(x.vol)}</td><td><div class="meter" style="margin:0"><i style="width:${Math.round(x.vol / mxv * 100)}%"></i></div></td><td class="r num">$${x.range.toFixed(2)}</td></tr>`).join('')}</tbody></table>`;
   },
 };
 P.about = {
@@ -497,7 +508,7 @@ setInterval(measureBasis, 2000);
 // tick counter for the badge, so it is visible whether real-time ticks arrive
 let tickN = 0;
 setInterval(() => { const n = tickN; tickN = 0; const el = $('live'); if (!el) return; const fast = n >= 3, col = fast ? '#5fe39a' : n ? '#f5c542' : '#f06464';
-  el.innerHTML = `<span class="dot" style="background:${col}"></span>${fast ? 'Live' : n ? 'Slow' : 'No ticks'} · ${n}/s`; el.title = `${n} price updates in the last second · feed: ${feedName}`; }, 1000);
+  el.innerHTML = `<span class="dot" style="background:${col}"></span>${fast ? 'Live' : n ? 'Slow' : 'No ticks'} · ${n}/s${LQ.src() === 'xau' ? '' : ' · PAXG'}`; el.title = `${n} price updates in the last second · feed: ${feedName}`; }, 1000);
 
 function openWS() {
   try { ws = new WebSocket(WSH()[wsTries % WSH().length]); } catch (e) { wsTries++; return setTimeout(openWS, 3000); }

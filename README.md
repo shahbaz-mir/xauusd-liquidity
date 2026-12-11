@@ -12,7 +12,7 @@ A clean, standalone website with every kind of XAU/USD liquidity map in one plac
 
 **Data**
 - Candles: Binance PAXG/USDT public market data, shifted to XAU/USD spot (gold-api.com, or the Binance XAUUSDT index as a fallback). Live price from the Binance trade stream.
-- `scripts/flows.cjs` runs hourly on weekdays (`.github/workflows/flows.yml`) and writes `data/flows.json`: CFTC COT for COMEX gold, the GLD option chain (CBOE, or Tradier if a `TRADIER_TOKEN` secret is set) and the Myfxbook community outlook (if `MYFXBOOK_EMAIL` and `MYFXBOOK_PASSWORD` secrets are set). If this repo's copy is older, the site reads the one from `xauusd-ny-session`.
+- `scripts/flows.cjs` runs hourly on weekdays (`.github/workflows/flows.yml`) and writes `data/flows.json`: CFTC COT for COMEX gold, the GLD option chain (CBOE, or Tradier if a `TRADIER_TOKEN` secret is set) and the Myfxbook community outlook (if `MYFXBOOK_EMAIL` and `MYFXBOOK_PASSWORD` secrets are set). If this repo's copy is older, the site reads the one from `xauusd-ny-session`. Visitors only see "not available right now" while a feed is missing; open the site with `?setup` (for example `/xauusd-liquidity/?setup#/positioning`) to see the setup hints.
 
 **Odds.** "Hit in 1h / 4h" is measured on every hour of the past year: how often price travelled at least that many 1h ATRs in that direction within the next 1 or 4 hours, in the same session (Asia, London, New York AM, New York PM).
 
